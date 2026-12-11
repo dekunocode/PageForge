@@ -1,0 +1,21 @@
+四代目PDF職人 - Third-Party Notices
+=====================================
+
+This application embeds or links against the following open-source libraries:
+
+- gpui / gpui_platform (Zed Industries) — Apache-2.0 / GPL-3.0 (gpui crate: Apache-2.0)
+- pdfium-render — MIT / Apache-2.0
+- PDFium (The PDFium Authors) — BSD-3-Clause and bundled third-party notices
+  https://pdfium.googlesource.com/pdfium/
+- lopdf — MIT
+- image — MIT / Apache-2.0
+- rfd — MIT
+- flate2 — MIT / Apache-2.0
+- serde / serde_json — MIT / Apache-2.0
+- chrono — MIT / Apache-2.0
+- sha2 — MIT / Apache-2.0
+- async-channel — Apache-2.0 / MIT
+- smallvec — MIT / Apache-2.0
+- unicode-segmentation — MIT / Apache-2.0
+- windows-rs — MIT / Apache-2.0
+- embed-resource — MIT
