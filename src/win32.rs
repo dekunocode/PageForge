@@ -7,6 +7,9 @@ use raw_window_handle::{
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Globalization::{
+    GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, ICON_BIG, ICON_SMALL, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED,
@@ -14,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW, SM_CXICON, SM_CXSMICON, SM_CYICON,
     SM_CYSMICON, SendMessageW, WM_SETICON,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 #[derive(Clone, Copy)]
 pub struct HwndHandle(pub usize);
@@ -159,6 +162,55 @@ pub fn show_warning_dialog_async(
         return rx;
     }
     rx
+}
+
+pub fn detect_system_ui_languages() -> Vec<String> {
+    let mut num_languages = 0u32;
+    let mut buffer_len = 0u32;
+    let ok = unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut num_languages,
+            None,
+            &mut buffer_len,
+        )
+        .is_ok()
+    };
+
+    if ok && buffer_len > 0 {
+        let mut buf = vec![0u16; buffer_len as usize];
+        let filled = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut num_languages,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut buffer_len,
+            )
+            .is_ok()
+        };
+        if filled {
+            let langs: Vec<String> = buf
+                .split(|&ch| ch == 0)
+                .filter(|slice| !slice.is_empty())
+                .map(String::from_utf16_lossy)
+                .collect();
+            if !langs.is_empty() {
+                return langs;
+            }
+        }
+    }
+
+    let mut locale = [0u16; 85];
+    let len = unsafe { GetUserDefaultLocaleName(&mut locale) };
+    if len > 1 {
+        let end = (len as usize).saturating_sub(1).min(locale.len());
+        let tag = String::from_utf16_lossy(&locale[..end]);
+        if !tag.is_empty() {
+            return vec![tag];
+        }
+    }
+
+    Vec::new()
 }
 
 pub fn confirm_dialog_async(

@@ -53,7 +53,9 @@ impl RecentFilesStore {
     }
 
     pub fn load_language(&self) -> Language {
-        self.load_settings().language.unwrap_or_default()
+        self.load_settings()
+            .language
+            .unwrap_or_else(Language::detect_system_default)
     }
 
     pub fn save_language(&self, lang: Language) {
@@ -198,9 +200,29 @@ mod tests {
 
         let store = RecentFilesStore::with_path(temp_dir.join("settings.json"));
         assert!(store.load().is_empty());
-        assert_eq!(store.load_language(), Language::Ja);
+        assert_eq!(store.load_language(), Language::detect_system_default());
 
         store.save_language(Language::En);
+        assert_eq!(store.load_language(), Language::En);
+
+        for &lang in Language::ALL {
+            store.save_language(lang);
+            assert_eq!(store.load_language(), lang);
+        }
+
+        // 旧 settings.json（"ja" / "en"）との後方互換確認
+        fs::write(
+            temp_dir.join("settings.json"),
+            r#"{"recent_files":[],"language":"ja"}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load_language(), Language::Ja);
+
+        fs::write(
+            temp_dir.join("settings.json"),
+            r#"{"recent_files":[],"language":"en"}"#,
+        )
+        .unwrap();
         assert_eq!(store.load_language(), Language::En);
 
         store.add(&[f1.clone(), f2.clone()]);

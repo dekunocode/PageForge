@@ -676,10 +676,10 @@ impl Element for InputTextElement {
                 None,
                 Some(fill(
                     Bounds::new(
-                        point(bounds.left() + cursor_x - scroll_x, bounds.top() + px(2.0)),
+                        point(bounds.left() + cursor_x - scroll_x, bounds.top() + px(4.0)),
                         size(
                             px(2.0),
-                            (bounds.bottom() - bounds.top() - px(4.0)).max(px(12.0)),
+                            (bounds.bottom() - bounds.top() - px(8.0)).max(px(14.0)),
                         ),
                     ),
                     self.accent,
@@ -777,7 +777,7 @@ impl Render for TextInput {
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .h(px(34.0))
+            .h(px(38.0))
             .px(px(10.0))
             .flex()
             .items_center()
@@ -805,7 +805,7 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .text_size(px(13.0))
-            .line_height(px(20.0))
+            .line_height(px(26.0))
             .text_color(self.theme.text_primary)
             .child(InputTextElement {
                 input: cx.entity(),

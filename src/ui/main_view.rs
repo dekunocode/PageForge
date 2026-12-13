@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_channel::Sender;
 use gpui::{
-    AnyView, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable,
+    AnyView, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable, Font,
     FontWeight, KeyBinding, MouseButton, ObjectFit, RenderImage, ScrollDelta, ScrollEvent,
     SharedString, Subscription, Task, Window, actions, div, img, prelude::*, px,
 };
@@ -112,11 +112,13 @@ enum DropIndicator {
 struct DragPreviewView {
     label: String,
     theme: Theme,
+    font: Font,
 }
 
 impl Render for DragPreviewView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .font(self.font.clone())
             .px(px(12.0))
             .py(px(6.0))
             .rounded(px(6.0))
@@ -134,12 +136,14 @@ struct TooltipView {
     text: SharedString,
     shortcut: Option<SharedString>,
     theme: Theme,
+    font: Font,
 }
 
 impl Render for TooltipView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         div()
+            .font(self.font.clone())
             .px(px(9.0))
             .py(px(5.0))
             .rounded(px(6.0))
@@ -175,6 +179,7 @@ fn build_tooltip(
     text: impl Into<SharedString>,
     shortcut: Option<&'static str>,
     theme: Theme,
+    font: Font,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     let shortcut = shortcut.map(SharedString::from);
@@ -183,6 +188,7 @@ fn build_tooltip(
             text: text.clone(),
             shortcut: shortcut.clone(),
             theme,
+            font: font.clone(),
         })
         .into()
     }
@@ -664,14 +670,9 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            WorkerEvent::BusyText { job_id, text } => {
+            WorkerEvent::BusyLoadingFile { job_id, file_name } => {
                 if job_id == self.active_job_id {
-                    let display = if let Some(fname) = text.strip_suffix("を読み込んでいます…") {
-                        self.lang.busy_loading_file(fname)
-                    } else {
-                        text
-                    };
-                    self.busy_text = display;
+                    self.busy_text = self.lang.busy_loading_file(&file_name);
                     cx.notify();
                 }
             }
@@ -780,10 +781,10 @@ impl MainView {
                     self.show_notification(self.lang.toast_cancelled(), cx);
                 }
             }
-            WorkerEvent::Error { job_id, message } => {
+            WorkerEvent::Error { job_id, error } => {
                 if job_id == self.active_job_id {
                     self.finish_job();
-                    let translated = self.lang.translate_worker_error(&message);
+                    let translated = self.lang.format_worker_error(&error);
                     self.show_error_async(translated, cx);
                     cx.notify();
                 }
@@ -806,16 +807,14 @@ impl MainView {
                     cx.notify();
                 }
             }
-            WorkerEvent::PreviewError {
-                preview_id,
-                message,
-            } => {
+            WorkerEvent::PreviewError { preview_id, error } => {
                 if let Some(prev) = self.preview.as_mut()
                     && prev.preview_id == preview_id
                 {
                     prev.is_loading_hd = false;
-                    if !message.is_empty() {
-                        self.show_notification(message, cx);
+                    let translated = self.lang.format_worker_error(&error);
+                    if !translated.is_empty() {
+                        self.show_notification(translated, cx);
                     }
                     cx.notify();
                 }
@@ -1822,7 +1821,8 @@ impl MainView {
             .border_color(t.border)
             .child(
                 div()
-                    .w(px(210.0))
+                    .min_w(px(156.0))
+                    .max_w(px(215.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -1831,10 +1831,12 @@ impl MainView {
                         img(icon)
                             .w(px(30.0))
                             .h(px(30.0))
+                            .flex_shrink_0()
                             .object_fit(ObjectFit::Contain)
                     }))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .child(
@@ -1842,12 +1844,14 @@ impl MainView {
                                     .text_size(px(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
+                                    .whitespace_nowrap()
                                     .child(l.app_title()),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.0))
                                     .text_color(t.text_muted)
+                                    .whitespace_nowrap()
                                     .child(l.app_subtitle()),
                             ),
                     ),
@@ -1894,10 +1898,13 @@ impl MainView {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let t = self.theme;
+        let font = self.lang.ui_font();
         let mut el = div()
             .id(id)
-            .h(px(32.0))
-            .px(px(10.0))
+            .min_h(px(32.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -1908,7 +1915,8 @@ impl MainView {
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if enabled { t.text_primary } else { t.text_muted })
-            .tooltip(build_tooltip(tooltip_text, shortcut, t));
+            .whitespace_nowrap()
+            .tooltip(build_tooltip(tooltip_text, shortcut, t, font));
 
         if enabled {
             el = el
@@ -1924,7 +1932,7 @@ impl MainView {
         let current = self.lang;
 
         let mut card = div()
-            .w(px(176.0))
+            .w(px(210.0))
             .p(px(6.0))
             .rounded(px(8.0))
             .bg(t.panel_bg)
@@ -1938,16 +1946,20 @@ impl MainView {
 
         for (idx, &lang) in Language::ALL.iter().enumerate() {
             let selected = lang == current;
+            let item_font = lang.ui_font();
             card = card.child(
                 div()
                     .id(("lang-option", idx))
-                    .h(px(32.0))
+                    .font(item_font)
+                    .min_h(px(34.0))
                     .px(px(10.0))
+                    .py(px(4.0))
                     .rounded(px(5.0))
                     .bg(if selected { t.accent_soft } else { t.panel_bg })
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.card_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1955,27 +1967,34 @@ impl MainView {
                     }))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .w(px(24.0))
+                                    .w(px(36.0))
+                                    .flex_shrink_0()
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if selected { t.accent } else { t.text_muted })
+                                    .whitespace_nowrap()
                                     .child(lang.code()),
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(12.0))
                                     .text_color(t.text_primary)
+                                    .whitespace_nowrap()
                                     .child(lang.native_name()),
                             ),
                     )
                     .when(selected, |el| {
                         el.child(
                             div()
+                                .flex_shrink_0()
                                 .text_size(px(11.0))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(t.accent)
@@ -2044,8 +2063,10 @@ impl MainView {
             .child(
                 div()
                     .w(px(560.0))
-                    .h(px(110.0))
+                    .max_w_full()
+                    .min_h(px(110.0))
                     .px(px(20.0))
+                    .py(px(16.0))
                     .rounded(px(12.0))
                     .bg(t.card_bg)
                     .border_1()
@@ -2053,8 +2074,11 @@ impl MainView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(14.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(14.0))
@@ -2062,6 +2086,7 @@ impl MainView {
                                 div()
                                     .w(px(44.0))
                                     .h(px(44.0))
+                                    .flex_shrink_0()
                                     .rounded(px(8.0))
                                     .bg(t.accent_soft)
                                     .flex()
@@ -2074,6 +2099,8 @@ impl MainView {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(4.0))
@@ -2095,19 +2122,22 @@ impl MainView {
                     .child(
                         div()
                             .id("home-select-files")
-                            .h(px(36.0))
+                            .flex_shrink_0()
+                            .min_h(px(36.0))
                             .px(px(16.0))
+                            .py(px(6.0))
                             .rounded(px(6.0))
                             .bg(t.accent)
                             .text_color(t.accent_text)
                             .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.accent_hover))
-                            .tooltip(build_tooltip(l.tip_open(), Some("Ctrl+O"), t))
+                            .tooltip(build_tooltip(l.tip_open(), Some("Ctrl+O"), t, l.ui_font()))
                             .on_click(cx.listener(|this, _, _, cx| this.open_files_dialog(cx)))
                             .child(l.home_select_files()),
                     ),
@@ -2293,7 +2323,7 @@ impl MainView {
                     .items_center()
                     .justify_between()
                     .gap(px(4.0))
-                    .tooltip(build_tooltip(full_path_str, None, t))
+                    .tooltip(build_tooltip(full_path_str, None, t, l.ui_font()))
                     .child(
                         div()
                             .flex_1()
@@ -2329,7 +2359,7 @@ impl MainView {
                             .text_color(t.text_muted)
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.card_hover).text_color(t.danger))
-                            .tooltip(build_tooltip(l.tip_remove_source(), None, t))
+                            .tooltip(build_tooltip(l.tip_remove_source(), None, t, l.ui_font()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.remove_source(&path, &remove_name, cx);
                             }))
@@ -2360,7 +2390,9 @@ impl MainView {
             .child(
                 div()
                     .id("left-add-pdf")
-                    .h(px(34.0))
+                    .min_h(px(34.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
                     .rounded(px(6.0))
                     .bg(t.card_bg)
                     .border_1()
@@ -2373,7 +2405,12 @@ impl MainView {
                     .text_color(t.text_primary)
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.card_hover).border_color(t.border_hover))
-                    .tooltip(build_tooltip(l.tip_add_combine(), Some("Ctrl+Shift+O"), t))
+                    .tooltip(build_tooltip(
+                        l.tip_add_combine(),
+                        Some("Ctrl+Shift+O"),
+                        t,
+                        l.ui_font(),
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.add_files_dialog(cx)))
                     .child(l.add_pdf_btn()),
             )
@@ -2384,10 +2421,11 @@ impl MainView {
         let l = self.lang;
         let zoom = self.page_zoom;
         let card_w = 122.0 * zoom;
-        let card_h = 186.0 * zoom;
-        let header_h = 26.0 * zoom;
-        let footer_h = 34.0 * zoom;
+        let card_h = (186.0 * zoom).max(128.0);
+        let header_h = (26.0 * zoom).max(22.0);
+        let footer_h = (36.0 * zoom).max(32.0);
         let drop_indicator = self.drop_indicator;
+        let ui_font = l.ui_font();
 
         let mut cards = div()
             .w_full()
@@ -2434,7 +2472,7 @@ impl MainView {
                         s.border_color(t.border_hover)
                     }
                 })
-                .tooltip(build_tooltip(l.tip_card_body(&full_path_str), None, t))
+                .tooltip(build_tooltip(l.tip_card_body(&full_path_str), None, t, ui_font.clone()))
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                     this.click_page_card(
                         idx,
@@ -2454,7 +2492,11 @@ impl MainView {
                     },
                     move |drag, _, _, cx| {
                         let label = l.drag_preview_label(drag.page_number);
-                        cx.new(|_| DragPreviewView { label, theme: t })
+                        cx.new(|_| DragPreviewView {
+                            label,
+                            theme: t,
+                            font: l.ui_font(),
+                        })
                     },
                 )
                 .on_drag_move::<DraggedPage>(cx.listener(
@@ -2485,12 +2527,15 @@ impl MainView {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(4.0))
                         .cursor_grab()
-                        .tooltip(build_tooltip(l.tip_card_drag(), None, t))
+                        .tooltip(build_tooltip(l.tip_card_drag(), None, t, ui_font.clone()))
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(10.0))
                                 .text_color(t.text_muted)
+                                .truncate()
                                 .child(l.card_move_label()),
                         )
                         .child(
@@ -2498,6 +2543,7 @@ impl MainView {
                                 .id(("page-check", page_id))
                                 .w(px(16.0))
                                 .h(px(16.0))
+                                .flex_shrink_0()
                                 .rounded(px(3.0))
                                 .border_1()
                                 .border_color(if is_selected { t.accent } else { t.border_hover })
@@ -2509,7 +2555,7 @@ impl MainView {
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(t.accent_text)
                                 .cursor_pointer()
-                                .tooltip(build_tooltip(l.tip_card_check(), None, t))
+                                .tooltip(build_tooltip(l.tip_card_check(), None, t, ui_font.clone()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.toggle_page_check(idx, window, cx);
@@ -2546,11 +2592,14 @@ impl MainView {
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(4.0))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(10.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
+                                        .truncate()
                                         .child(l.card_pos_label(display_no)),
                                 )
                                 .child(
@@ -2558,6 +2607,7 @@ impl MainView {
                                         .flex_shrink_0()
                                         .text_size(px(10.0))
                                         .text_color(t.accent_hover)
+                                        .whitespace_nowrap()
                                         .child(l.card_orig_label(orig_no)),
                                 ),
                         )
@@ -2608,12 +2658,14 @@ impl MainView {
             .gap(px(8.0))
             .child(
                 div()
-                    .h(px(34.0))
+                    .min_h(px(34.0))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -2622,14 +2674,19 @@ impl MainView {
                     )
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap(px(4.0))
                             .child(
                                 div()
+                                    .id("canvas-zoom-hint")
+                                    .min_w_0()
                                     .pr(px(4.0))
                                     .text_size(px(10.0))
                                     .text_color(t.text_muted)
+                                    .truncate()
+                                    .tooltip(build_tooltip(l.zoom_hint(), None, t, ui_font))
                                     .child(l.zoom_hint()),
                             )
                             .child(self.compact_button("btn-zoom-out", "−", l.tip_zoom_out(), Some("Ctrl+-"), cx.listener(|this, _, _, cx| this.change_zoom(-0.1, cx))))
@@ -2678,10 +2735,13 @@ impl MainView {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let t = self.theme;
+        let font = self.lang.ui_font();
         div()
             .id(id)
-            .h(px(28.0))
-            .px(px(10.0))
+            .min_h(px(28.0))
+            .px(px(8.0))
+            .py(px(3.0))
+            .flex_shrink_0()
             .rounded(px(5.0))
             .bg(t.card_bg)
             .border_1()
@@ -2691,9 +2751,10 @@ impl MainView {
             .justify_center()
             .text_size(px(11.0))
             .text_color(t.text_primary)
+            .whitespace_nowrap()
             .cursor_pointer()
             .hover(move |s| s.bg(t.card_hover).border_color(t.border_hover))
-            .tooltip(build_tooltip(tooltip_text, shortcut, t))
+            .tooltip(build_tooltip(tooltip_text, shortcut, t, font))
             .on_click(on_click)
             .child(label.into())
     }
@@ -2708,10 +2769,12 @@ impl MainView {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let t = self.theme;
+        let font = self.lang.ui_font();
         div()
             .id(id)
-            .h(px(34.0))
+            .min_h(px(34.0))
             .px(px(8.0))
+            .py(px(5.0))
             .rounded(px(6.0))
             .bg(if danger { t.danger_bg } else { t.card_bg })
             .border_1()
@@ -2722,9 +2785,10 @@ impl MainView {
             .text_size(px(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if danger { t.danger } else { t.text_primary })
+            .text_center()
             .cursor_pointer()
             .hover(move |s| s.bg(t.card_hover).border_color(t.border_hover))
-            .tooltip(build_tooltip(tooltip_text, shortcut, t))
+            .tooltip(build_tooltip(tooltip_text, shortcut, t, font))
             .on_click(on_click)
             .child(label)
     }
@@ -2738,7 +2802,7 @@ impl MainView {
 
         div()
             .id("inspector-scroll")
-            .w(px(244.0))
+            .w(px(264.0))
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
@@ -2760,15 +2824,15 @@ impl MainView {
                 div()
                     .flex()
                     .gap(px(6.0))
-                    .child(div().flex_1().child(self.inspector_button("btn-rot-left", l.btn_rotate_left(), l.tip_rotate_left(), Some("L"), false, cx.listener(|this, _, _, cx| this.rotate_selection(-90, cx)))))
-                    .child(div().flex_1().child(self.inspector_button("btn-rot-right", l.btn_rotate_right(), l.tip_rotate_right(), Some("R"), false, cx.listener(|this, _, _, cx| this.rotate_selection(90, cx))))),
+                    .child(div().flex_1().min_w_0().child(self.inspector_button("btn-rot-left", l.btn_rotate_left(), l.tip_rotate_left(), Some("L"), false, cx.listener(|this, _, _, cx| this.rotate_selection(-90, cx)))))
+                    .child(div().flex_1().min_w_0().child(self.inspector_button("btn-rot-right", l.btn_rotate_right(), l.tip_rotate_right(), Some("R"), false, cx.listener(|this, _, _, cx| this.rotate_selection(90, cx))))),
             )
             .child(
                 div()
                     .flex()
                     .gap(px(6.0))
-                    .child(div().flex_1().child(self.inspector_button("btn-move-prev", l.btn_move_prev(), l.tip_move_prev(), Some("Alt+←"), false, cx.listener(|this, _, _, cx| this.move_selection_one_step(-1, cx)))))
-                    .child(div().flex_1().child(self.inspector_button("btn-move-next", l.btn_move_next(), l.tip_move_next(), Some("Alt+→"), false, cx.listener(|this, _, _, cx| this.move_selection_one_step(1, cx))))),
+                    .child(div().flex_1().min_w_0().child(self.inspector_button("btn-move-prev", l.btn_move_prev(), l.tip_move_prev(), Some("Alt+←"), false, cx.listener(|this, _, _, cx| this.move_selection_one_step(-1, cx)))))
+                    .child(div().flex_1().min_w_0().child(self.inspector_button("btn-move-next", l.btn_move_next(), l.tip_move_next(), Some("Alt+→"), false, cx.listener(|this, _, _, cx| this.move_selection_one_step(1, cx))))),
             )
             .child(self.inspector_button("btn-delete-pages", l.btn_delete_pages(), l.tip_delete_pages(), Some("Delete"), true, cx.listener(|this, _, _, cx| this.delete_selected(cx))))
             .child(div().h(px(1.0)).my(px(4.0)).bg(t.border))
@@ -2838,7 +2902,7 @@ impl MainView {
                                         .id("toggle-protect-output")
                                         .py(px(2.0))
                                         .flex()
-                                        .items_center()
+                                        .items_start()
                                         .gap(px(8.0))
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2849,6 +2913,8 @@ impl MainView {
                                             div()
                                                 .w(px(16.0))
                                                 .h(px(16.0))
+                                                .mt(px(2.0))
+                                                .flex_shrink_0()
                                                 .rounded(px(3.0))
                                                 .border_1()
                                                 .border_color(if protect_output { t.accent } else { t.border_hover })
@@ -2863,6 +2929,8 @@ impl MainView {
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .text_size(px(11.0))
                                                 .text_color(t.text_primary)
                                                 .child(l.encryption_checkbox()),
@@ -2906,18 +2974,26 @@ impl MainView {
                 div()
                     .id("btn-save-as")
                     .mt(px(8.0))
-                    .h(px(38.0))
+                    .min_h(px(38.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(t.accent)
                     .text_color(t.accent_text)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.accent_hover))
-                    .tooltip(build_tooltip(l.tip_save_as_full(), Some("Ctrl+S"), t))
+                    .tooltip(build_tooltip(
+                        l.tip_save_as_full(),
+                        Some("Ctrl+S"),
+                        t,
+                        l.ui_font(),
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.save_pdf(cx)))
                     .child(l.btn_save_as_full()),
             )
@@ -3082,8 +3158,9 @@ impl MainView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
-                                .h(px(48.0))
+                                .min_h(px(48.0))
                                 .px(px(14.0))
+                                .py(px(6.0))
                                 .bg(t.bar_bg)
                                 .border_b_1()
                                 .border_color(t.border)
@@ -3104,10 +3181,12 @@ impl MainView {
                                                 .text_size(px(13.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(t.text_primary)
+                                                .whitespace_nowrap()
                                                 .child(l.preview_title(idx + 1, total, orig_no)),
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
                                                 .min_w_0()
                                                 .text_size(px(12.0))
                                                 .text_color(t.text_muted)
@@ -3124,6 +3203,7 @@ impl MainView {
                                                     .bg(t.accent_soft)
                                                     .text_size(px(10.0))
                                                     .text_color(t.accent)
+                                                    .whitespace_nowrap()
                                                     .child(l.preview_loading_hd()),
                                             )
                                         }),
@@ -3144,8 +3224,9 @@ impl MainView {
                                         .child(
                                             div()
                                                 .id("pv-close")
-                                                .h(px(28.0))
+                                                .min_h(px(28.0))
                                                 .px(px(10.0))
+                                                .py(px(3.0))
                                                 .rounded(px(5.0))
                                                 .bg(t.card_bg)
                                                 .border_1()
@@ -3155,9 +3236,15 @@ impl MainView {
                                                 .justify_center()
                                                 .text_size(px(11.0))
                                                 .text_color(t.text_primary)
+                                                .whitespace_nowrap()
                                                 .cursor_pointer()
                                                 .hover(move |s| s.bg(t.card_hover).border_color(t.border_hover))
-                                                .tooltip(build_tooltip(l.preview_tip_close(), Some("Esc"), t))
+                                                .tooltip(build_tooltip(
+                                                    l.preview_tip_close(),
+                                                    Some("Esc"),
+                                                    t,
+                                                    l.ui_font(),
+                                                ))
                                                 .on_click(cx.listener(|this, _, _, cx| this.close_preview(cx)))
                                                 .child(l.btn_close()),
                                         ),
@@ -3191,7 +3278,12 @@ impl MainView {
                                             .text_color(t.text_primary)
                                             .cursor_pointer()
                                             .hover(move |s| s.bg(t.card_hover).border_color(t.accent))
-                                            .tooltip(build_tooltip(l.preview_tip_prev(), Some("←"), t))
+                                            .tooltip(build_tooltip(
+                                                l.preview_tip_prev(),
+                                                Some("←"),
+                                                t,
+                                                l.ui_font(),
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| this.step_preview(-1, cx)))
                                             .child("‹"),
                                     )
@@ -3216,7 +3308,12 @@ impl MainView {
                                             .text_color(t.text_primary)
                                             .cursor_pointer()
                                             .hover(move |s| s.bg(t.card_hover).border_color(t.accent))
-                                            .tooltip(build_tooltip(l.preview_tip_next(), Some("→"), t))
+                                            .tooltip(build_tooltip(
+                                                l.preview_tip_next(),
+                                                Some("→"),
+                                                t,
+                                                l.ui_font(),
+                                            ))
                                             .on_click(cx.listener(|this, _, _, cx| this.step_preview(1, cx)))
                                             .child("›"),
                                     )
@@ -3224,8 +3321,9 @@ impl MainView {
                         )
                         .child(
                             div()
-                                .h(px(30.0))
+                                .min_h(px(30.0))
                                 .px(px(14.0))
+                                .py(px(4.0))
                                 .bg(t.bar_bg)
                                 .border_t_1()
                                 .border_color(t.border)
@@ -3244,9 +3342,10 @@ impl MainView {
                                 )
                                 .child(
                                     div()
-                                        .flex_shrink_0()
+                                        .min_w_0()
                                         .text_size(px(10.0))
                                         .text_color(t.text_muted)
+                                        .truncate()
                                         .child(l.preview_shortcuts_hint()),
                                 ),
                         ),
@@ -3259,31 +3358,39 @@ impl MainView {
         let l = self.lang;
 
         div()
-            .h(px(28.0))
+            .min_h(px(28.0))
             .w_full()
             .px(px(12.0))
+            .py(px(4.0))
             .bg(t.bar_bg)
             .border_t_1()
             .border_color(t.border)
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(12.0))
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(10.0))
                     .text_color(t.text_muted)
+                    .truncate()
                     .child(self.selection_text()),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(10.0))
                     .text_color(t.warning)
+                    .whitespace_nowrap()
                     .when(self.is_dirty, |el| el.child(l.status_unsaved())),
             )
             .child(
                 div()
+                    .min_w_0()
                     .text_size(px(10.0))
                     .text_color(t.text_muted)
+                    .truncate()
                     .child(l.status_drop_hint()),
             )
     }
@@ -3421,15 +3528,18 @@ impl MainView {
                     )
                     .child(
                         div()
+                            .w_full()
                             .text_size(px(13.0))
                             .text_color(t.text_primary)
+                            .text_center()
                             .child(self.busy_text.clone()),
                     )
                     .child(
                         div()
                             .id("busy-cancel")
-                            .h(px(30.0))
+                            .min_h(px(30.0))
                             .px(px(16.0))
+                            .py(px(4.0))
                             .rounded(px(6.0))
                             .bg(t.card_elevated)
                             .border_1()
@@ -3450,7 +3560,7 @@ impl MainView {
     fn render_toast(&self, msg: &str) -> impl IntoElement {
         let t = self.theme;
         let right_offset = if self.has_document() && self.preview.is_none() {
-            px(262.0)
+            px(282.0)
         } else {
             px(18.0)
         };
@@ -3491,6 +3601,7 @@ impl Render for MainView {
             .id("pdf-workspace-root")
             .key_context("PdfWorkspace")
             .track_focus(&self.focus_handle(cx))
+            .font(self.lang.ui_font())
             .relative()
             .size_full()
             .bg(t.bg)

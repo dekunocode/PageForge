@@ -6,9 +6,8 @@ use std::thread;
 use async_channel::{Receiver, Sender};
 
 use crate::model::{PageSpec, RawThumbnail};
-use crate::pdf::document::{
-    self, ThumbnailLoadOutcome,
-};
+use crate::pdf::document::{self, ThumbnailLoadOutcome};
+use crate::pdf::error::WorkerError;
 use crate::pdf::runtime::init_pdfium;
 
 #[derive(Debug)]
@@ -59,9 +58,9 @@ pub struct LoadedFileResult {
 
 #[derive(Debug)]
 pub enum WorkerEvent {
-    BusyText {
+    BusyLoadingFile {
         job_id: u64,
-        text: String,
+        file_name: String,
     },
     RequestPassword {
         job_id: u64,
@@ -91,7 +90,7 @@ pub enum WorkerEvent {
     },
     Error {
         job_id: u64,
-        message: String,
+        error: WorkerError,
     },
     RenderedPreview {
         preview_id: u64,
@@ -100,7 +99,7 @@ pub enum WorkerEvent {
     },
     PreviewError {
         preview_id: u64,
-        message: String,
+        error: WorkerError,
     },
 }
 
@@ -123,19 +122,19 @@ impl PdfWorker {
                     if pdfium_opt.is_none() {
                         match init_pdfium() {
                             Ok(p) => pdfium_opt = Some(p),
-                            Err(msg) => {
+                            Err(error) => {
                                 match cmd {
                                     WorkerCommand::RenderPreview { preview_id, .. } => {
                                         let _ = event_tx.send_blocking(WorkerEvent::PreviewError {
                                             preview_id,
-                                            message: msg,
+                                            error,
                                         });
                                     }
                                     _ => {
                                         let job_id = command_job_id(&cmd);
                                         let _ = event_tx.send_blocking(WorkerEvent::Error {
                                             job_id,
-                                            message: msg,
+                                            error,
                                         });
                                     }
                                 }
@@ -193,9 +192,9 @@ fn handle_command(
                     .and_then(|n| n.to_str())
                     .unwrap_or("PDF")
                     .to_string();
-                let _ = event_tx.send_blocking(WorkerEvent::BusyText {
+                let _ = event_tx.send_blocking(WorkerEvent::BusyLoadingFile {
                     job_id,
-                    text: format!("{file_name}を読み込んでいます…"),
+                    file_name: file_name.clone(),
                 });
 
                 let mut password: Option<String> = None;
@@ -239,13 +238,13 @@ fn handle_command(
                                 }
                             }
                         }
-                        Err(msg) => {
-                            if cancel.load(Ordering::Relaxed) {
+                        Err(error) => {
+                            if cancel.load(Ordering::Relaxed) || matches!(error, WorkerError::Cancelled) {
                                 let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
                             } else {
                                 let _ = event_tx.send_blocking(WorkerEvent::Error {
                                     job_id,
-                                    message: msg,
+                                    error,
                                 });
                             }
                             return;
@@ -284,14 +283,11 @@ fn handle_command(
                         is_export_selected,
                     });
                 }
-                Err(msg) => {
-                    if cancel.load(Ordering::Relaxed) {
+                Err(error) => {
+                    if cancel.load(Ordering::Relaxed) || matches!(error, WorkerError::Cancelled) {
                         let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
                     } else {
-                        let _ = event_tx.send_blocking(WorkerEvent::Error {
-                            job_id,
-                            message: msg,
-                        });
+                        let _ = event_tx.send_blocking(WorkerEvent::Error { job_id, error });
                     }
                 }
             }
@@ -305,14 +301,11 @@ fn handle_command(
             Ok(()) => {
                 let _ = event_tx.send_blocking(WorkerEvent::ExtractedText { job_id });
             }
-            Err(msg) => {
-                if cancel.load(Ordering::Relaxed) {
+            Err(error) => {
+                if cancel.load(Ordering::Relaxed) || matches!(error, WorkerError::Cancelled) {
                     let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
                 } else {
-                    let _ = event_tx.send_blocking(WorkerEvent::Error {
-                        job_id,
-                        message: msg,
-                    });
+                    let _ = event_tx.send_blocking(WorkerEvent::Error { job_id, error });
                 }
             }
         },
@@ -325,14 +318,11 @@ fn handle_command(
             Ok(count) => {
                 let _ = event_tx.send_blocking(WorkerEvent::ExtractedImages { job_id, count });
             }
-            Err(msg) => {
-                if cancel.load(Ordering::Relaxed) {
+            Err(error) => {
+                if cancel.load(Ordering::Relaxed) || matches!(error, WorkerError::Cancelled) {
                     let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
                 } else {
-                    let _ = event_tx.send_blocking(WorkerEvent::Error {
-                        job_id,
-                        message: msg,
-                    });
+                    let _ = event_tx.send_blocking(WorkerEvent::Error { job_id, error });
                 }
             }
         },
@@ -350,11 +340,11 @@ fn handle_command(
                     thumbnail,
                 });
             }
-            Err(msg) => {
-                if !cancel.load(Ordering::Relaxed) {
+            Err(error) => {
+                if !cancel.load(Ordering::Relaxed) && !matches!(error, WorkerError::Cancelled) {
                     let _ = event_tx.send_blocking(WorkerEvent::PreviewError {
                         preview_id,
-                        message: msg,
+                        error,
                     });
                 }
             }

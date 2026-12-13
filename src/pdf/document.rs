@@ -11,7 +11,28 @@ use pdfium_render::prelude::*;
 use rand::RngCore;
 
 use crate::model::{PageSpec, RawThumbnail, normalize_rotation};
-use crate::safe_io;
+use crate::pdf::error::WorkerError;
+use crate::safe_io::{self, SafeIoError};
+
+fn map_safe_io_pdf_error(err: SafeIoError) -> WorkerError {
+    match err {
+        SafeIoError::ParentDirUnavailable => WorkerError::SafeIoParentDir,
+        SafeIoError::TempFileMissing => WorkerError::SafeIoTempMissing,
+        SafeIoError::Io(e) => WorkerError::SavePdfFile {
+            detail: e.to_string(),
+        },
+    }
+}
+
+fn map_safe_io_text_error(err: SafeIoError) -> WorkerError {
+    match err {
+        SafeIoError::ParentDirUnavailable => WorkerError::SafeIoParentDir,
+        SafeIoError::TempFileMissing => WorkerError::SafeIoTempMissing,
+        SafeIoError::Io(e) => WorkerError::SaveTextFile {
+            detail: e.to_string(),
+        },
+    }
+}
 
 #[derive(Debug)]
 pub enum ThumbnailLoadOutcome {
@@ -23,9 +44,9 @@ pub fn is_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Relaxed)
 }
 
-fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
+fn check_cancelled(cancel: &AtomicBool) -> Result<(), WorkerError> {
     if is_cancelled(cancel) {
-        Err("処理をキャンセルしました。".to_string())
+        Err(WorkerError::Cancelled)
     } else {
         Ok(())
     }
@@ -36,9 +57,12 @@ pub fn load_thumbnails(
     path: &Path,
     password: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<ThumbnailLoadOutcome, String> {
+) -> Result<ThumbnailLoadOutcome, WorkerError> {
     check_cancelled(cancel)?;
-    let bytes = fs::read(path).map_err(|e| format!("PDFを読み込めませんでした ({}): {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| WorkerError::ReadPdfPath {
+        path: path.display().to_string(),
+        detail: e.to_string(),
+    })?;
 
     let doc = match pdfium.load_pdf_from_byte_vec(bytes, password) {
         Ok(doc) => doc,
@@ -46,7 +70,10 @@ pub fn load_thumbnails(
             return Ok(ThumbnailLoadOutcome::PasswordRequired);
         }
         Err(err) => {
-            return Err(format!("PDFを開けませんでした ({}): {err}", path.display()));
+            return Err(WorkerError::OpenPdfPath {
+                path: path.display().to_string(),
+                detail: err.to_string(),
+            });
         }
     };
 
@@ -63,7 +90,9 @@ pub fn load_thumbnails(
         check_cancelled(cancel)?;
         let bitmap = page
             .render_with_config(&render_config)
-            .map_err(|e| format!("サムネイルの描画に失敗しました: {e}"))?;
+            .map_err(|e| WorkerError::RenderThumbnail {
+                detail: e.to_string(),
+            })?;
 
         let width = bitmap.width() as usize;
         let height = bitmap.height() as usize;
@@ -86,22 +115,24 @@ pub fn render_page_preview(
     spec: &PageSpec,
     max_dim_px: i32,
     cancel: &AtomicBool,
-) -> Result<RawThumbnail, String> {
+) -> Result<RawThumbnail, WorkerError> {
     check_cancelled(cancel)?;
-    let bytes = fs::read(&spec.source_path).map_err(|e| {
-        format!(
-            "PDFを読み込めませんでした ({}): {e}",
-            spec.source_path.display()
-        )
+    let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdfPath {
+        path: spec.source_path.display().to_string(),
+        detail: e.to_string(),
     })?;
     let doc = pdfium
         .load_pdf_from_byte_vec(bytes, spec.source_password.as_deref())
-        .map_err(|e| format!("PDFを開けませんでした: {e}"))?;
+        .map_err(|e| WorkerError::OpenPdf {
+            detail: e.to_string(),
+        })?;
 
     let page = doc
         .pages()
         .get(spec.original_index as PdfPageIndex)
-        .map_err(|e| format!("ページ取得に失敗しました: {e}"))?;
+        .map_err(|e| WorkerError::GetPage {
+            detail: e.to_string(),
+        })?;
 
     check_cancelled(cancel)?;
     let w_pt = page.width().value.max(1.0);
@@ -125,7 +156,9 @@ pub fn render_page_preview(
 
     let bitmap = page
         .render_with_config(&render_config)
-        .map_err(|e| format!("プレビューの描画に失敗しました: {e}"))?;
+        .map_err(|e| WorkerError::RenderPreview {
+            detail: e.to_string(),
+        })?;
 
     check_cancelled(cancel)?;
     let width = bitmap.width() as usize;
@@ -182,9 +215,9 @@ fn build_pdf_bytes_from_specs(
     pdfium: &Pdfium,
     pages: &[PageSpec],
     cancel: &AtomicBool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, WorkerError> {
     if pages.is_empty() {
-        return Err("保存するページがありません。".to_string());
+        return Err(WorkerError::NoPagesToSave);
     }
 
     let mut source_docs: HashMap<String, PdfDocument<'_>> = HashMap::new();
@@ -192,33 +225,35 @@ fn build_pdf_bytes_from_specs(
         check_cancelled(cancel)?;
         let key = spec.source_path.to_string_lossy().to_lowercase();
         if !source_docs.contains_key(&key) {
-            let bytes = fs::read(&spec.source_path).map_err(|e| {
-                format!(
-                    "元のPDFを読み込めませんでした ({}): {e}",
-                    spec.source_path.display()
-                )
+            let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadSourcePdf {
+                path: spec.source_path.display().to_string(),
+                detail: e.to_string(),
             })?;
             let doc = pdfium
                 .load_pdf_from_byte_vec(bytes, spec.source_password.as_deref())
-                .map_err(|e| format!("元のPDFを開けませんでした: {e}"))?;
+                .map_err(|e| WorkerError::OpenSourcePdf {
+                    detail: e.to_string(),
+                })?;
             source_docs.insert(key, doc);
         }
     }
 
     let mut dest = pdfium
         .create_new_pdf()
-        .map_err(|e| format!("出力PDFの作成に失敗しました: {e}"))?;
+        .map_err(|e| WorkerError::CreateOutputPdf {
+            detail: e.to_string(),
+        })?;
 
     for (dest_idx, spec) in pages.iter().enumerate() {
         check_cancelled(cancel)?;
         let key = spec.source_path.to_string_lossy().to_lowercase();
         let src = source_docs
             .get(&key)
-            .ok_or_else(|| "元PDFが見つかりません。".to_string())?;
+            .ok_or(WorkerError::SourcePdfMissing)?;
 
         let src_count = src.pages().len() as usize;
         if spec.original_index >= src_count {
-            return Err("元PDFのページ番号が範囲外です。".to_string());
+            return Err(WorkerError::SourcePageOutOfRange);
         }
 
         let src_index = spec.original_index as PdfPageIndex;
@@ -226,14 +261,18 @@ fn build_pdf_bytes_from_specs(
 
         dest.pages_mut()
             .copy_page_from_document(src, src_index, dst_index)
-            .map_err(|e| format!("ページのコピーに失敗しました: {e}"))?;
+            .map_err(|e| WorkerError::CopyPage {
+                detail: e.to_string(),
+            })?;
 
         let add_rot = normalize_rotation(spec.rotation);
         if add_rot != 0 {
             let mut page = dest
                 .pages()
                 .get(dst_index)
-                .map_err(|e| format!("コピー後ページの取得に失敗しました: {e}"))?;
+                .map_err(|e| WorkerError::GetCopiedPage {
+                    detail: e.to_string(),
+                })?;
             let current_deg = page.rotation().map(rotation_to_degrees).unwrap_or(0);
             page.set_rotation(degrees_to_rotation(current_deg + add_rot));
         }
@@ -241,12 +280,17 @@ fn build_pdf_bytes_from_specs(
 
     check_cancelled(cancel)?;
     dest.save_to_bytes()
-        .map_err(|e| format!("PDFのシリアライズに失敗しました: {e}"))
+        .map_err(|e| WorkerError::SerializePdf {
+            detail: e.to_string(),
+        })
 }
 
-fn encrypt_pdf_bytes_aes256(pdf_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
-    let mut doc = LopdfDocument::load_mem(pdf_bytes)
-        .map_err(|e| format!("暗号化前のPDF解析に失敗しました: {e}"))?;
+fn encrypt_pdf_bytes_aes256(pdf_bytes: &[u8], password: &str) -> Result<Vec<u8>, WorkerError> {
+    let mut doc = LopdfDocument::load_mem(pdf_bytes).map_err(|e| {
+        WorkerError::ParsePdfForEncrypt {
+            detail: e.to_string(),
+        }
+    })?;
 
     // PDFium が保存した文書に ID 等がない場合に備え、暗号化前に確実に ID を持たせる
     if !doc.trailer.has(b"ID") {
@@ -272,14 +316,19 @@ fn encrypt_pdf_bytes_aes256(pdf_bytes: &[u8], password: &str) -> Result<Vec<u8>,
         permissions: Permissions::all(),
     };
 
-    let state = EncryptionState::try_from(version)
-        .map_err(|e| format!("暗号化設定の初期化に失敗しました: {e}"))?;
+    let state = EncryptionState::try_from(version).map_err(|e| WorkerError::InitEncryption {
+        detail: e.to_string(),
+    })?;
     doc.encrypt(&state)
-        .map_err(|e| format!("AES-256暗号化に失敗しました: {e}"))?;
+        .map_err(|e| WorkerError::EncryptAes256 {
+            detail: e.to_string(),
+        })?;
 
     let mut out = Vec::new();
     doc.save_to(&mut out)
-        .map_err(|e| format!("暗号化PDFの書き出しに失敗しました: {e}"))?;
+        .map_err(|e| WorkerError::WriteEncryptedPdf {
+            detail: e.to_string(),
+        })?;
     Ok(out)
 }
 
@@ -289,7 +338,7 @@ pub fn save_pages(
     output_path: &Path,
     output_password: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), WorkerError> {
     let raw_bytes = build_pdf_bytes_from_specs(pdfium, pages, cancel)?;
     check_cancelled(cancel)?;
 
@@ -299,8 +348,7 @@ pub fn save_pages(
     };
 
     check_cancelled(cancel)?;
-    safe_io::write_bytes_atomic(output_path, &final_bytes)
-        .map_err(|e| format!("PDFファイルの保存に失敗しました: {e}"))
+    safe_io::write_bytes_atomic(output_path, &final_bytes).map_err(map_safe_io_pdf_error)
 }
 
 pub fn extract_text(
@@ -308,9 +356,9 @@ pub fn extract_text(
     pages: &[PageSpec],
     output_path: &Path,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), WorkerError> {
     if pages.is_empty() {
-        return Err("抽出対象のページがありません。".to_string());
+        return Err(WorkerError::NoPagesToExtract);
     }
 
     let mut source_docs: HashMap<String, PdfDocument<'_>> = HashMap::new();
@@ -320,11 +368,14 @@ pub fn extract_text(
         check_cancelled(cancel)?;
         let key = spec.source_path.to_string_lossy().to_lowercase();
         if !source_docs.contains_key(&key) {
-            let bytes = fs::read(&spec.source_path)
-                .map_err(|e| format!("PDFを読み込めませんでした: {e}"))?;
+            let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdf {
+                detail: e.to_string(),
+            })?;
             let doc = pdfium
                 .load_pdf_from_byte_vec(bytes, spec.source_password.as_deref())
-                .map_err(|e| format!("PDFを開けませんでした: {e}"))?;
+                .map_err(|e| WorkerError::OpenPdf {
+                    detail: e.to_string(),
+                })?;
             source_docs.insert(key.clone(), doc);
         }
 
@@ -332,10 +383,12 @@ pub fn extract_text(
         let page = doc
             .pages()
             .get(spec.original_index as PdfPageIndex)
-            .map_err(|e| format!("ページ取得に失敗しました: {e}"))?;
-        let text_page = page
-            .text()
-            .map_err(|e| format!("テキスト抽出に失敗しました: {e}"))?;
+            .map_err(|e| WorkerError::GetPage {
+                detail: e.to_string(),
+            })?;
+        let text_page = page.text().map_err(|e| WorkerError::ExtractText {
+            detail: e.to_string(),
+        })?;
         let mut text = text_page.inside_rect(PdfRect::new_from_values(
             -1_000_000.0,
             -1_000_000.0,
@@ -357,7 +410,7 @@ pub fn extract_text(
     }
 
     if result.trim().is_empty() {
-        return Err("テキストが見つかりませんでした。画像PDFにはOCRが必要です。".to_string());
+        return Err(WorkerError::NoTextFound);
     }
 
     check_cancelled(cancel)?;
@@ -365,8 +418,7 @@ pub fn extract_text(
     with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     with_bom.extend_from_slice(result.as_bytes());
 
-    safe_io::write_bytes_atomic(output_path, &with_bom)
-        .map_err(|e| format!("テキストファイルの保存に失敗しました: {e}"))
+    safe_io::write_bytes_atomic(output_path, &with_bom).map_err(map_safe_io_text_error)
 }
 
 pub fn extract_images(
@@ -374,13 +426,14 @@ pub fn extract_images(
     pages: &[PageSpec],
     output_dir: &Path,
     cancel: &AtomicBool,
-) -> Result<usize, String> {
+) -> Result<usize, WorkerError> {
     if pages.is_empty() {
-        return Err("抽出対象のページがありません。".to_string());
+        return Err(WorkerError::NoPagesToExtract);
     }
 
-    fs::create_dir_all(output_dir)
-        .map_err(|e| format!("保存先フォルダーの作成に失敗しました: {e}"))?;
+    fs::create_dir_all(output_dir).map_err(|e| WorkerError::CreateOutputFolder {
+        detail: e.to_string(),
+    })?;
 
     let mut source_docs: HashMap<String, PdfDocument<'_>> = HashMap::new();
     let mut total_count = 0usize;
@@ -389,11 +442,14 @@ pub fn extract_images(
         check_cancelled(cancel)?;
         let key = spec.source_path.to_string_lossy().to_lowercase();
         if !source_docs.contains_key(&key) {
-            let bytes = fs::read(&spec.source_path)
-                .map_err(|e| format!("PDFを読み込めませんでした: {e}"))?;
+            let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdf {
+                detail: e.to_string(),
+            })?;
             let doc = pdfium
                 .load_pdf_from_byte_vec(bytes, spec.source_password.as_deref())
-                .map_err(|e| format!("PDFを開けませんでした: {e}"))?;
+                .map_err(|e| WorkerError::OpenPdf {
+                    detail: e.to_string(),
+                })?;
             source_docs.insert(key.clone(), doc);
         }
 
@@ -401,7 +457,9 @@ pub fn extract_images(
         let page = doc
             .pages()
             .get(spec.original_index as PdfPageIndex)
-            .map_err(|e| format!("ページ取得に失敗しました: {e}"))?;
+            .map_err(|e| WorkerError::GetPage {
+                detail: e.to_string(),
+            })?;
 
         let page_no = display_idx + 1;
         let mut image_no = 0usize;
@@ -420,7 +478,7 @@ pub fn extract_images(
     }
 
     if total_count == 0 {
-        return Err("埋め込み画像が見つかりませんでした。".to_string());
+        return Err(WorkerError::NoImagesFound);
     }
 
     Ok(total_count)
@@ -434,7 +492,7 @@ fn extract_images_from_object(
     image_no: &mut usize,
     total_count: &mut usize,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), WorkerError> {
     check_cancelled(cancel)?;
     match obj {
         PdfPageObject::Image(img_obj) => {
@@ -443,11 +501,14 @@ fn extract_images_from_object(
             let dyn_img = img_obj
                 .get_processed_image(doc)
                 .or_else(|_| img_obj.get_raw_image())
-                .map_err(|e| format!("埋め込み画像のデコードに失敗しました: {e}"))?;
+                .map_err(|e| WorkerError::DecodeEmbeddedImage {
+                    detail: e.to_string(),
+                })?;
             let out_file = output_dir.join(format!("p{page_no}-{}.png", *image_no));
-            dyn_img
-                .save(&out_file)
-                .map_err(|e| format!("画像の保存に失敗しました ({}): {e}", out_file.display()))?;
+            dyn_img.save(&out_file).map_err(|e| WorkerError::SaveImageFile {
+                path: out_file.display().to_string(),
+                detail: e.to_string(),
+            })?;
         }
         PdfPageObject::XObjectForm(form) => {
             for child in form.iter() {

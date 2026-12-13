@@ -2,8 +2,21 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
+pub enum SafeIoError {
+    ParentDirUnavailable,
+    TempFileMissing,
+    Io(io::Error),
+}
+
+impl From<io::Error> for SafeIoError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
 /// 出力先と同じフォルダに一時ファイルを作成し、書き込み完了後に置換する。
-pub fn write_atomic<F>(output_path: &Path, write_fn: F) -> io::Result<()>
+pub fn write_atomic<F>(output_path: &Path, write_fn: F) -> Result<(), SafeIoError>
 where
     F: FnOnce(&Path) -> io::Result<()>,
 {
@@ -16,7 +29,7 @@ where
     let parent = full_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "保存先フォルダーを取得できません。"))?;
+        .ok_or(SafeIoError::ParentDirUnavailable)?;
 
     fs::create_dir_all(parent)?;
 
@@ -45,10 +58,7 @@ where
 
     write_fn(&temp_path)?;
     if !temp_path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "一時ファイルが作成されませんでした。",
-        ));
+        return Err(SafeIoError::TempFileMissing);
     }
 
     // Windows では既存ファイルを上書きするため削除→リネーム、または File::rename
@@ -67,7 +77,7 @@ where
 }
 
 /// バイト列を原子的に書き込むヘルパー。
-pub fn write_bytes_atomic(output_path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_bytes_atomic(output_path: &Path, bytes: &[u8]) -> Result<(), SafeIoError> {
     write_atomic(output_path, |tmp| {
         use std::io::Write;
         let mut f = File::create(tmp)?;

@@ -1,20 +1,327 @@
+use std::sync::OnceLock;
+
+use gpui::{Font, FontFallbacks, FontFeatures, FontStyle, FontWeight};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+use crate::pdf::error::WorkerError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Language {
     #[default]
+    #[serde(rename = "ja")]
     Ja,
+    #[serde(rename = "en")]
     En,
+    #[serde(
+        rename = "zh-Hans",
+        alias = "zh-hans",
+        alias = "zh-cn",
+        alias = "zh-CN",
+        alias = "zh_cn"
+    )]
+    ZhHans,
+    #[serde(
+        rename = "zh-Hant",
+        alias = "zh-hant",
+        alias = "zh-tw",
+        alias = "zh-TW",
+        alias = "zh-hk",
+        alias = "zh-HK",
+        alias = "zh-mo",
+        alias = "zh-MO",
+        alias = "zh_tw"
+    )]
+    ZhHant,
+    #[serde(rename = "th")]
+    Th,
+    #[serde(rename = "es")]
+    Es,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocaleStrings {
+    app_title: String,
+    app_subtitle: String,
+    workspace_open_prompt: String,
+    workspace_multi_title: String,
+    btn_new: String,
+    btn_open: String,
+    btn_add: String,
+    btn_undo: String,
+    btn_redo: String,
+    btn_save: String,
+    tip_new: String,
+    tip_open: String,
+    tip_add: String,
+    tip_add_combine: String,
+    tip_undo: String,
+    tip_redo: String,
+    tip_save_as: String,
+    tip_language: String,
+    home_heading: String,
+    home_subheading: String,
+    home_drop_title: String,
+    home_drop_sub: String,
+    home_select_files: String,
+    recent_title: String,
+    recent_clear: String,
+    recent_empty: String,
+    source_pdfs: String,
+    page_count_one: String,
+    page_count_other: String,
+    tip_remove_source: String,
+    add_pdf_btn: String,
+    select_all: String,
+    clear_selection: String,
+    tip_select_all: String,
+    tip_clear_selection: String,
+    zoom_hint: String,
+    tip_zoom_out: String,
+    tip_zoom_reset: String,
+    tip_zoom_in: String,
+    card_move_label: String,
+    tip_card_drag: String,
+    tip_card_check: String,
+    tip_card_body: String,
+    card_pos_label: String,
+    card_orig_label: String,
+    drag_preview_label: String,
+    section_page_ops: String,
+    btn_rotate_left: String,
+    btn_rotate_right: String,
+    btn_move_prev: String,
+    btn_move_next: String,
+    btn_delete_pages: String,
+    tip_rotate_left: String,
+    tip_rotate_right: String,
+    tip_move_prev: String,
+    tip_move_next: String,
+    tip_delete_pages: String,
+    section_export_extract: String,
+    btn_export_selected: String,
+    btn_extract_text: String,
+    btn_extract_images: String,
+    tip_export_selected: String,
+    tip_extract_text: String,
+    tip_extract_images: String,
+    extract_scope_hint: String,
+    encryption_header: String,
+    encryption_checkbox: String,
+    placeholder_output_password: String,
+    placeholder_confirm_password: String,
+    placeholder_prompt_password: String,
+    protected_card_title: String,
+    protected_card_desc: String,
+    btn_save_decrypted: String,
+    tip_save_decrypted: String,
+    btn_save_as_full: String,
+    tip_save_as_full: String,
+    status_selection_with_selected: String,
+    status_selected_one: String,
+    status_selected_other: String,
+    status_selection_idle: String,
+    status_unsaved: String,
+    status_drop_hint: String,
+    password_modal_title: String,
+    password_modal_prompt: String,
+    password_modal_retry: String,
+    btn_cancel: String,
+    btn_open_action: String,
+    btn_close: String,
+    preview_title: String,
+    preview_loading_hd: String,
+    preview_fit: String,
+    preview_tip_fit: String,
+    preview_tip_prev: String,
+    preview_tip_next: String,
+    preview_tip_close: String,
+    preview_shortcuts_hint: String,
+    dlg_error_title: String,
+    dlg_confirm_title: String,
+    dlg_confirm_exit: String,
+    dlg_confirm_discard: String,
+    dlg_select_pdfs_title: String,
+    dlg_save_pdf_title: String,
+    dlg_save_text_title: String,
+    dlg_select_folder_title: String,
+    filter_pdf_name: String,
+    filter_text_name: String,
+    warn_recent_missing: String,
+    warn_select_rotate: String,
+    warn_select_move: String,
+    warn_select_delete: String,
+    warn_select_export: String,
+    warn_enter_password: String,
+    warn_password_mismatch: String,
+    busy_loading_pdfs: String,
+    busy_loading_file: String,
+    busy_saving_pdf: String,
+    busy_saving_decrypted: String,
+    busy_exporting_selected: String,
+    busy_extracting_text: String,
+    busy_extracting_images: String,
+    toast_loaded_files_one: String,
+    toast_loaded_files_other: String,
+    toast_saved_edited: String,
+    toast_saved_decrypted: String,
+    toast_exported_selected: String,
+    toast_extracted_text: String,
+    toast_extracted_images_one: String,
+    toast_extracted_images_other: String,
+    toast_cancelled: String,
+    toast_removed_recent: String,
+    toast_cleared_recent: String,
+    toast_rotated_left: String,
+    toast_rotated_right: String,
+    toast_moved_pages: String,
+    toast_deleted_pages: String,
+    toast_removed_source: String,
+    toast_reordered_pages: String,
+    toast_undone: String,
+    toast_redone: String,
+    toast_language_changed: String,
+    err_cancelled: String,
+    err_read_pdf: String,
+    err_read_pdf_path: String,
+    err_open_pdf: String,
+    err_open_pdf_path: String,
+    err_render_thumbnail: String,
+    err_get_page: String,
+    err_render_preview: String,
+    err_no_pages_to_save: String,
+    err_read_source_pdf: String,
+    err_open_source_pdf: String,
+    err_create_output_pdf: String,
+    err_source_pdf_missing: String,
+    err_source_page_out_of_range: String,
+    err_copy_page: String,
+    err_get_copied_page: String,
+    err_serialize_pdf: String,
+    err_parse_pdf_for_encrypt: String,
+    err_init_encryption: String,
+    err_encrypt_aes256: String,
+    err_write_encrypted_pdf: String,
+    err_save_pdf_file: String,
+    err_no_pages_to_extract: String,
+    err_extract_text: String,
+    err_no_text_found: String,
+    err_save_text_file: String,
+    err_create_output_folder: String,
+    err_no_images_found: String,
+    err_decode_embedded_image: String,
+    err_save_image_file: String,
+    err_pdfium_temp_dir: String,
+    err_pdfium_temp_file: String,
+    err_pdfium_extract_dll: String,
+    err_pdfium_write_dll: String,
+    err_pdfium_flush_dll: String,
+    err_pdfium_place_dll: String,
+    err_pdfium_init: String,
+    err_safe_io_parent_dir: String,
+    err_safe_io_temp_missing: String,
+}
+
+const RAW_JA: &str = include_str!("../locales/ja.json");
+const RAW_EN: &str = include_str!("../locales/en.json");
+const RAW_ZH_HANS: &str = include_str!("../locales/zh-Hans.json");
+const RAW_ZH_HANT: &str = include_str!("../locales/zh-Hant.json");
+const RAW_TH: &str = include_str!("../locales/th.json");
+const RAW_ES: &str = include_str!("../locales/es.json");
+
+struct LocaleCatalog {
+    ja: LocaleStrings,
+    en: LocaleStrings,
+    zh_hans: LocaleStrings,
+    zh_hant: LocaleStrings,
+    th: LocaleStrings,
+    es: LocaleStrings,
+}
+
+static CATALOG: OnceLock<LocaleCatalog> = OnceLock::new();
+
+fn catalog() -> &'static LocaleCatalog {
+    CATALOG.get_or_init(|| LocaleCatalog {
+        ja: serde_json::from_str(RAW_JA).expect("invalid locales/ja.json"),
+        en: serde_json::from_str(RAW_EN).expect("invalid locales/en.json"),
+        zh_hans: serde_json::from_str(RAW_ZH_HANS).expect("invalid locales/zh-Hans.json"),
+        zh_hant: serde_json::from_str(RAW_ZH_HANT).expect("invalid locales/zh-Hant.json"),
+        th: serde_json::from_str(RAW_TH).expect("invalid locales/th.json"),
+        es: serde_json::from_str(RAW_ES).expect("invalid locales/es.json"),
+    })
 }
 
 impl Language {
-    pub const ALL: &'static [Language] = &[Language::Ja, Language::En];
+    pub const ALL: &'static [Language] = &[
+        Language::Ja,
+        Language::En,
+        Language::ZhHans,
+        Language::ZhHant,
+        Language::Th,
+        Language::Es,
+    ];
+
+    fn strings(self) -> &'static LocaleStrings {
+        let c = catalog();
+        match self {
+            Self::Ja => &c.ja,
+            Self::En => &c.en,
+            Self::ZhHans => &c.zh_hans,
+            Self::ZhHant => &c.zh_hant,
+            Self::Th => &c.th,
+            Self::Es => &c.es,
+        }
+    }
+
+    pub fn detect_system_default() -> Self {
+        let tags = crate::win32::detect_system_ui_languages();
+        Self::from_locale_tags(&tags)
+    }
+
+    pub fn from_locale_tags<S: AsRef<str>>(tags: &[S]) -> Self {
+        let Some(first) = tags.first() else {
+            return Self::En;
+        };
+        Self::from_locale_tag(first.as_ref())
+    }
+
+    pub fn from_locale_tag(tag: &str) -> Self {
+        let normalized = tag.trim().to_ascii_lowercase().replace('_', "-");
+        if normalized.is_empty() {
+            return Self::En;
+        }
+        let subtags: Vec<&str> = normalized.split('-').filter(|s| !s.is_empty()).collect();
+        let Some(&primary) = subtags.first() else {
+            return Self::En;
+        };
+
+        match primary {
+            "ja" => Self::Ja,
+            "th" => Self::Th,
+            "es" => Self::Es,
+            "zh" => {
+                if subtags
+                    .iter()
+                    .skip(1)
+                    .any(|&sub| matches!(sub, "hant" | "tw" | "hk" | "mo"))
+                {
+                    Self::ZhHant
+                } else {
+                    Self::ZhHans
+                }
+            }
+            _ => Self::En,
+        }
+    }
 
     pub fn code(self) -> &'static str {
         match self {
             Self::Ja => "JA",
             Self::En => "EN",
+            Self::ZhHans => "简中",
+            Self::ZhHant => "繁中",
+            Self::Th => "TH",
+            Self::Es => "ES",
         }
     }
 
@@ -22,6 +329,43 @@ impl Language {
         match self {
             Self::Ja => "日本語",
             Self::En => "English",
+            Self::ZhHans => "简体中文",
+            Self::ZhHant => "繁體中文",
+            Self::Th => "ไทย",
+            Self::Es => "Español",
+        }
+    }
+
+    /// 言語ごとの GPUI フォント指定。
+    /// 日本語 Windows 上の DirectWrite 既定ロケールフォールバックによる中国語グリフ混入や、
+    /// タイ語フォント不統一を防ぐため、主フォントを Segoe UI に保ちつつ明示的 FontFallbacks を設定する。
+    pub fn ui_font(self) -> Font {
+        let fallbacks = match self {
+            Self::Ja => Some(FontFallbacks::from_fonts(vec![
+                "Yu Gothic UI".to_string(),
+                "Meiryo".to_string(),
+            ])),
+            Self::ZhHans => Some(FontFallbacks::from_fonts(vec![
+                "Microsoft YaHei UI".to_string(),
+                "Microsoft YaHei".to_string(),
+            ])),
+            Self::ZhHant => Some(FontFallbacks::from_fonts(vec![
+                "Microsoft JhengHei UI".to_string(),
+                "Microsoft JhengHei".to_string(),
+            ])),
+            Self::Th => Some(FontFallbacks::from_fonts(vec![
+                "Leelawadee UI".to_string(),
+                "Tahoma".to_string(),
+            ])),
+            Self::En | Self::Es => None,
+        };
+
+        Font {
+            family: "Segoe UI".into(),
+            features: FontFeatures::default(),
+            fallbacks,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
         }
     }
 
@@ -29,994 +373,1003 @@ impl Language {
         match self {
             Self::Ja => 0,
             Self::En => 1,
+            Self::ZhHans => 2,
+            Self::ZhHant => 3,
+            Self::Th => 4,
+            Self::Es => 5,
         }
     }
 
     pub fn from_u8(v: u8) -> Self {
         match v {
+            0 => Self::Ja,
             1 => Self::En,
-            _ => Self::Ja,
+            2 => Self::ZhHans,
+            3 => Self::ZhHant,
+            4 => Self::Th,
+            5 => Self::Es,
+            _ => Self::En,
         }
     }
 
     pub fn app_title(self) -> &'static str {
-        match self {
-            Self::Ja => "四代目PDF職人",
-            Self::En => "PDF Shokunin 4th",
-        }
+        &self.strings().app_title
     }
 
     pub fn app_subtitle(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFワークスペース",
-            Self::En => "PDF Workspace",
-        }
+        &self.strings().app_subtitle
     }
 
     pub fn workspace_open_prompt(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを開いてください",
-            Self::En => "Open a PDF file",
-        }
+        &self.strings().workspace_open_prompt
     }
 
     pub fn workspace_multi_title(self, count: usize) -> String {
-        match self {
-            Self::Ja => format!("{count}個のPDFを編集中"),
-            Self::En => format!("Editing {count} PDFs"),
-        }
+        self.strings()
+            .workspace_multi_title
+            .replace("{count}", &count.to_string())
     }
 
     pub fn btn_new(self) -> &'static str {
-        match self {
-            Self::Ja => "新規",
-            Self::En => "New",
-        }
+        &self.strings().btn_new
     }
 
     pub fn btn_open(self) -> &'static str {
-        match self {
-            Self::Ja => "開く",
-            Self::En => "Open",
-        }
+        &self.strings().btn_open
     }
 
     pub fn btn_add(self) -> &'static str {
-        match self {
-            Self::Ja => "追加",
-            Self::En => "Add",
-        }
+        &self.strings().btn_add
     }
 
     pub fn btn_undo(self) -> &'static str {
-        match self {
-            Self::Ja => "戻す",
-            Self::En => "Undo",
-        }
+        &self.strings().btn_undo
     }
 
     pub fn btn_redo(self) -> &'static str {
-        match self {
-            Self::Ja => "やり直す",
-            Self::En => "Redo",
-        }
+        &self.strings().btn_redo
     }
 
     pub fn btn_save(self) -> &'static str {
-        match self {
-            Self::Ja => "保存",
-            Self::En => "Save",
-        }
+        &self.strings().btn_save
     }
 
     pub fn tip_new(self) -> &'static str {
-        match self {
-            Self::Ja => "新しいワークスペース",
-            Self::En => "New workspace",
-        }
+        &self.strings().tip_new
     }
 
     pub fn tip_open(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを開く",
-            Self::En => "Open PDF files",
-        }
+        &self.strings().tip_open
     }
 
     pub fn tip_add(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを追加",
-            Self::En => "Add PDF files",
-        }
+        &self.strings().tip_add
     }
 
     pub fn tip_add_combine(self) -> &'static str {
-        match self {
-            Self::Ja => "別のPDFを追加して結合",
-            Self::En => "Add another PDF to merge",
-        }
+        &self.strings().tip_add_combine
     }
 
     pub fn tip_undo(self) -> &'static str {
-        match self {
-            Self::Ja => "元に戻す",
-            Self::En => "Undo",
-        }
+        &self.strings().tip_undo
     }
 
     pub fn tip_redo(self) -> &'static str {
-        match self {
-            Self::Ja => "やり直す",
-            Self::En => "Redo",
-        }
+        &self.strings().tip_redo
     }
 
     pub fn tip_save_as(self) -> &'static str {
-        match self {
-            Self::Ja => "名前を付けて保存",
-            Self::En => "Save As",
-        }
+        &self.strings().tip_save_as
     }
 
     pub fn tip_language(self) -> &'static str {
-        match self {
-            Self::Ja => "表示言語を切り替え",
-            Self::En => "Switch language",
-        }
+        &self.strings().tip_language
     }
 
     pub fn home_heading(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを開いて編集を始めましょう",
-            Self::En => "Open a PDF to get started",
-        }
+        &self.strings().home_heading
     }
 
     pub fn home_subheading(self) -> &'static str {
-        match self {
-            Self::Ja => "結合・並び替え・回転・抽出・暗号化をひとつの画面で",
-            Self::En => "Merge, reorder, rotate, extract, and encrypt in one workspace",
-        }
+        &self.strings().home_subheading
     }
 
     pub fn home_drop_title(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFをここへドロップ",
-            Self::En => "Drop PDF files here",
-        }
+        &self.strings().home_drop_title
     }
 
     pub fn home_drop_sub(self) -> &'static str {
-        match self {
-            Self::Ja => "複数ファイルも一度に開けます",
-            Self::En => "You can open multiple files at once",
-        }
+        &self.strings().home_drop_sub
     }
 
     pub fn home_select_files(self) -> &'static str {
-        match self {
-            Self::Ja => "ファイルを選択",
-            Self::En => "Choose Files",
-        }
+        &self.strings().home_select_files
     }
 
     pub fn recent_title(self) -> &'static str {
-        match self {
-            Self::Ja => "最近使ったファイル",
-            Self::En => "Recent Files",
-        }
+        &self.strings().recent_title
     }
 
     pub fn recent_clear(self) -> &'static str {
-        match self {
-            Self::Ja => "履歴を消去",
-            Self::En => "Clear History",
-        }
+        &self.strings().recent_clear
     }
 
     pub fn recent_empty(self) -> &'static str {
-        match self {
-            Self::Ja => "履歴はまだありません",
-            Self::En => "No recent files yet",
-        }
+        &self.strings().recent_empty
     }
 
     pub fn source_pdfs(self) -> &'static str {
-        match self {
-            Self::Ja => "元のPDF",
-            Self::En => "Source PDFs",
-        }
+        &self.strings().source_pdfs
     }
 
     pub fn page_count_label(self, count: usize) -> String {
-        match self {
-            Self::Ja => format!("{count}ページ"),
-            Self::En => {
-                if count == 1 {
-                    "1 page".to_string()
-                } else {
-                    format!("{count} pages")
-                }
-            }
-        }
+        let template = if count == 1 {
+            &self.strings().page_count_one
+        } else {
+            &self.strings().page_count_other
+        };
+        template.replace("{count}", &count.to_string())
     }
 
     pub fn tip_remove_source(self) -> &'static str {
-        match self {
-            Self::Ja => "編集対象から外す",
-            Self::En => "Remove from workspace",
-        }
+        &self.strings().tip_remove_source
     }
 
     pub fn add_pdf_btn(self) -> &'static str {
-        match self {
-            Self::Ja => "＋ PDFを追加",
-            Self::En => "+ Add PDF",
-        }
+        &self.strings().add_pdf_btn
     }
 
     pub fn select_all(self) -> &'static str {
-        match self {
-            Self::Ja => "全選択",
-            Self::En => "Select All",
-        }
+        &self.strings().select_all
     }
 
     pub fn clear_selection(self) -> &'static str {
-        match self {
-            Self::Ja => "選択解除",
-            Self::En => "Deselect",
-        }
+        &self.strings().clear_selection
     }
 
     pub fn tip_select_all(self) -> &'static str {
-        match self {
-            Self::Ja => "すべてのページを選択",
-            Self::En => "Select all pages",
-        }
+        &self.strings().tip_select_all
     }
 
     pub fn tip_clear_selection(self) -> &'static str {
-        match self {
-            Self::Ja => "ページ選択を解除",
-            Self::En => "Clear selection",
-        }
+        &self.strings().tip_clear_selection
     }
 
     pub fn zoom_hint(self) -> &'static str {
-        match self {
-            Self::Ja => "Ctrl＋ホイールで拡大縮小",
-            Self::En => "Ctrl + Wheel to zoom",
-        }
+        &self.strings().zoom_hint
     }
 
     pub fn tip_zoom_out(self) -> &'static str {
-        match self {
-            Self::Ja => "縮小",
-            Self::En => "Zoom out",
-        }
+        &self.strings().tip_zoom_out
     }
 
     pub fn tip_zoom_reset(self) -> &'static str {
-        match self {
-            Self::Ja => "100%に戻す",
-            Self::En => "Reset zoom to 100%",
-        }
+        &self.strings().tip_zoom_reset
     }
 
     pub fn tip_zoom_in(self) -> &'static str {
-        match self {
-            Self::Ja => "拡大",
-            Self::En => "Zoom in",
-        }
+        &self.strings().tip_zoom_in
     }
 
     pub fn card_move_label(self) -> &'static str {
-        match self {
-            Self::Ja => "移動",
-            Self::En => "Move",
-        }
+        &self.strings().card_move_label
     }
 
     pub fn tip_card_drag(self) -> &'static str {
-        match self {
-            Self::Ja => "ドラッグまたは Alt+← / Alt+→ で移動",
-            Self::En => "Drag or press Alt+Left / Alt+Right to move",
-        }
+        &self.strings().tip_card_drag
     }
 
     pub fn tip_card_check(self) -> &'static str {
-        match self {
-            Self::Ja => "一括操作の対象にする",
-            Self::En => "Toggle page selection",
-        }
+        &self.strings().tip_card_check
     }
 
     pub fn tip_card_body(self, full_path: &str) -> String {
-        match self {
-            Self::Ja => format!("{full_path}（ダブルクリックで拡大表示）"),
-            Self::En => format!("{full_path} (Double-click to preview)"),
-        }
+        self.strings()
+            .tip_card_body
+            .replace("{full_path}", full_path)
     }
 
     pub fn card_pos_label(self, n: usize) -> String {
-        match self {
-            Self::Ja => format!("配置 {n}"),
-            Self::En => format!("Pos {n}"),
-        }
+        self.strings()
+            .card_pos_label
+            .replace("{n}", &n.to_string())
     }
 
     pub fn card_orig_label(self, n: usize) -> String {
-        match self {
-            Self::Ja => format!("元 {n}"),
-            Self::En => format!("Src {n}"),
-        }
+        self.strings()
+            .card_orig_label
+            .replace("{n}", &n.to_string())
     }
 
     pub fn drag_preview_label(self, n: usize) -> String {
-        match self {
-            Self::Ja => format!("ページ {n}"),
-            Self::En => format!("Page {n}"),
-        }
+        self.strings()
+            .drag_preview_label
+            .replace("{n}", &n.to_string())
     }
 
     pub fn section_page_ops(self) -> &'static str {
-        match self {
-            Self::Ja => "ページ操作",
-            Self::En => "Page Actions",
-        }
+        &self.strings().section_page_ops
     }
 
     pub fn btn_rotate_left(self) -> &'static str {
-        match self {
-            Self::Ja => "↺ 左回転",
-            Self::En => "↺ Rotate L",
-        }
+        &self.strings().btn_rotate_left
     }
 
     pub fn btn_rotate_right(self) -> &'static str {
-        match self {
-            Self::Ja => "↻ 右回転",
-            Self::En => "↻ Rotate R",
-        }
+        &self.strings().btn_rotate_right
     }
 
     pub fn btn_move_prev(self) -> &'static str {
-        match self {
-            Self::Ja => "← 前へ",
-            Self::En => "← Move Prev",
-        }
+        &self.strings().btn_move_prev
     }
 
     pub fn btn_move_next(self) -> &'static str {
-        match self {
-            Self::Ja => "次へ →",
-            Self::En => "Move Next →",
-        }
+        &self.strings().btn_move_next
     }
 
     pub fn btn_delete_pages(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを削除",
-            Self::En => "Delete Selected",
-        }
+        &self.strings().btn_delete_pages
     }
 
     pub fn tip_rotate_left(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを左へ90°回転",
-            Self::En => "Rotate selected pages 90° left",
-        }
+        &self.strings().tip_rotate_left
     }
 
     pub fn tip_rotate_right(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを右へ90°回転",
-            Self::En => "Rotate selected pages 90° right",
-        }
+        &self.strings().tip_rotate_right
     }
 
     pub fn tip_move_prev(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを1つ前へ移動",
-            Self::En => "Move selected pages backward",
-        }
+        &self.strings().tip_move_prev
     }
 
     pub fn tip_move_next(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを1つ次へ移動",
-            Self::En => "Move selected pages forward",
-        }
+        &self.strings().tip_move_next
     }
 
     pub fn tip_delete_pages(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを編集対象から削除",
-            Self::En => "Remove selected pages",
-        }
+        &self.strings().tip_delete_pages
     }
 
     pub fn section_export_extract(self) -> &'static str {
-        match self {
-            Self::Ja => "書き出し・抽出",
-            Self::En => "Export & Extract",
-        }
+        &self.strings().section_export_extract
     }
 
     pub fn btn_export_selected(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページをPDFへ",
-            Self::En => "Export Selected PDF",
-        }
+        &self.strings().btn_export_selected
     }
 
     pub fn btn_extract_text(self) -> &'static str {
-        match self {
-            Self::Ja => "テキストを抽出",
-            Self::En => "Extract Text",
-        }
+        &self.strings().btn_extract_text
     }
 
     pub fn btn_extract_images(self) -> &'static str {
-        match self {
-            Self::Ja => "埋め込み画像を抽出",
-            Self::En => "Extract Images",
-        }
+        &self.strings().btn_extract_images
     }
 
     pub fn tip_export_selected(self) -> &'static str {
-        match self {
-            Self::Ja => "選択中のページだけを別PDFとして保存",
-            Self::En => "Save only selected pages as a PDF",
-        }
+        &self.strings().tip_export_selected
     }
 
     pub fn tip_extract_text(self) -> &'static str {
-        match self {
-            Self::Ja => "対象ページからテキストを抽出して保存",
-            Self::En => "Extract text from target pages",
-        }
+        &self.strings().tip_extract_text
     }
 
     pub fn tip_extract_images(self) -> &'static str {
-        match self {
-            Self::Ja => "対象ページ内の埋め込み画像をPNG出力",
-            Self::En => "Export embedded images as PNG files",
-        }
+        &self.strings().tip_extract_images
     }
 
     pub fn extract_scope_hint(self) -> &'static str {
-        match self {
-            Self::Ja => "未選択時は全ページが抽出対象です",
-            Self::En => "Applies to all pages when none are selected",
-        }
+        &self.strings().extract_scope_hint
     }
 
     pub fn encryption_header(self) -> &'static str {
-        match self {
-            Self::Ja => "保存時の暗号化",
-            Self::En => "Output Encryption",
-        }
+        &self.strings().encryption_header
     }
 
     pub fn encryption_checkbox(self) -> &'static str {
-        match self {
-            Self::Ja => "AES-256でパスワード保護",
-            Self::En => "Protect with AES-256 password",
-        }
+        &self.strings().encryption_checkbox
     }
 
     pub fn placeholder_output_password(self) -> &'static str {
-        match self {
-            Self::Ja => "保存用パスワード",
-            Self::En => "Password",
-        }
+        &self.strings().placeholder_output_password
     }
 
     pub fn placeholder_confirm_password(self) -> &'static str {
-        match self {
-            Self::Ja => "確認用パスワード",
-            Self::En => "Confirm password",
-        }
+        &self.strings().placeholder_confirm_password
     }
 
     pub fn placeholder_prompt_password(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFのパスワードを入力",
-            Self::En => "Enter PDF password",
-        }
+        &self.strings().placeholder_prompt_password
     }
 
     pub fn protected_card_title(self) -> &'static str {
-        match self {
-            Self::Ja => "暗号化されたPDF",
-            Self::En => "Encrypted PDF",
-        }
+        &self.strings().protected_card_title
     }
 
     pub fn protected_card_desc(self) -> &'static str {
-        match self {
-            Self::Ja => "現在の編集内容をパスワードなしで保存します",
-            Self::En => "Save current edits without password protection",
-        }
+        &self.strings().protected_card_desc
     }
 
     pub fn btn_save_decrypted(self) -> &'static str {
-        match self {
-            Self::Ja => "暗号化を解除して保存",
-            Self::En => "Save Decrypted",
-        }
+        &self.strings().btn_save_decrypted
     }
 
     pub fn tip_save_decrypted(self) -> &'static str {
-        match self {
-            Self::Ja => "パスワードを解除したPDFを保存",
-            Self::En => "Save an unencrypted copy of the PDF",
-        }
+        &self.strings().tip_save_decrypted
     }
 
     pub fn btn_save_as_full(self) -> &'static str {
-        match self {
-            Self::Ja => "名前を付けて保存",
-            Self::En => "Save PDF As",
-        }
+        &self.strings().btn_save_as_full
     }
 
     pub fn tip_save_as_full(self) -> &'static str {
-        match self {
-            Self::Ja => "編集したPDFを名前を付けて保存",
-            Self::En => "Save edited PDF to a new file",
-        }
+        &self.strings().tip_save_as_full
     }
 
     pub fn status_selection_text(self, total: usize, selected: usize) -> String {
-        match self {
-            Self::Ja => {
-                if selected > 0 {
-                    format!("{total}ページ｜{selected}ページ選択中")
-                } else {
-                    format!("{total}ページ｜ページを選択して操作")
-                }
-            }
-            Self::En => {
-                if selected > 0 {
-                    format!("{total} pages | {selected} selected")
-                } else {
-                    format!("{total} pages | Select pages to edit")
-                }
-            }
+        let pages = self.page_count_label(total);
+        if selected > 0 {
+            let sel_tpl = if selected == 1 {
+                &self.strings().status_selected_one
+            } else {
+                &self.strings().status_selected_other
+            };
+            let selected_text = sel_tpl.replace("{count}", &selected.to_string());
+            self.strings()
+                .status_selection_with_selected
+                .replace("{pages}", &pages)
+                .replace("{selected}", &selected_text)
+        } else {
+            self.strings()
+                .status_selection_idle
+                .replace("{pages}", &pages)
         }
     }
 
     pub fn status_unsaved(self) -> &'static str {
-        match self {
-            Self::Ja => "未保存の変更あり",
-            Self::En => "Unsaved changes",
-        }
+        &self.strings().status_unsaved
     }
 
     pub fn status_drop_hint(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを画面内のどこへでもドロップできます",
-            Self::En => "Drop PDF files anywhere in the window",
-        }
+        &self.strings().status_drop_hint
     }
 
     pub fn password_modal_title(self) -> &'static str {
-        match self {
-            Self::Ja => "パスワードで保護されたPDF",
-            Self::En => "Password-Protected PDF",
-        }
+        &self.strings().password_modal_title
     }
 
     pub fn password_modal_prompt(self, file_name: &str) -> String {
-        match self {
-            Self::Ja => format!("「{file_name}」を開くパスワードを入力してください。"),
-            Self::En => format!("Enter the password to open \"{file_name}\"."),
-        }
+        self.strings()
+            .password_modal_prompt
+            .replace("{file_name}", file_name)
     }
 
     pub fn password_modal_retry(self) -> &'static str {
-        match self {
-            Self::Ja => "パスワードが正しくありません。もう一度入力してください。",
-            Self::En => "Incorrect password. Please try again.",
-        }
+        &self.strings().password_modal_retry
     }
 
     pub fn btn_cancel(self) -> &'static str {
-        match self {
-            Self::Ja => "キャンセル",
-            Self::En => "Cancel",
-        }
+        &self.strings().btn_cancel
     }
 
     pub fn btn_open_action(self) -> &'static str {
-        match self {
-            Self::Ja => "開く",
-            Self::En => "Open",
-        }
+        &self.strings().btn_open_action
     }
 
     pub fn btn_close(self) -> &'static str {
-        match self {
-            Self::Ja => "閉じる",
-            Self::En => "Close",
-        }
+        &self.strings().btn_close
     }
 
-    // プレビューモーダル
     pub fn preview_title(self, pos: usize, total: usize, orig: usize) -> String {
-        match self {
-            Self::Ja => format!("配置 {pos} / {total} ページ（元 {orig}）"),
-            Self::En => format!("Page {pos} / {total} (Src {orig})"),
-        }
+        self.strings()
+            .preview_title
+            .replace("{pos}", &pos.to_string())
+            .replace("{total}", &total.to_string())
+            .replace("{orig}", &orig.to_string())
     }
 
     pub fn preview_loading_hd(self) -> &'static str {
-        match self {
-            Self::Ja => "高解像度読込中…",
-            Self::En => "Loading HD…",
-        }
+        &self.strings().preview_loading_hd
     }
 
     pub fn preview_fit(self) -> &'static str {
-        match self {
-            Self::Ja => "フィット",
-            Self::En => "Fit",
-        }
+        &self.strings().preview_fit
     }
 
     pub fn preview_tip_fit(self) -> &'static str {
-        match self {
-            Self::Ja => "画面に合わせて表示",
-            Self::En => "Fit to view",
-        }
+        &self.strings().preview_tip_fit
     }
 
     pub fn preview_tip_prev(self) -> &'static str {
-        match self {
-            Self::Ja => "前のページ",
-            Self::En => "Previous page",
-        }
+        &self.strings().preview_tip_prev
     }
 
     pub fn preview_tip_next(self) -> &'static str {
-        match self {
-            Self::Ja => "次のページ",
-            Self::En => "Next page",
-        }
+        &self.strings().preview_tip_next
     }
 
     pub fn preview_tip_close(self) -> &'static str {
-        match self {
-            Self::Ja => "プレビューを閉じる",
-            Self::En => "Close preview",
-        }
+        &self.strings().preview_tip_close
     }
 
     pub fn preview_shortcuts_hint(self) -> &'static str {
-        match self {
-            Self::Ja => "←/→: ページ送り  L/R: 回転  Ctrl+ホイール: 拡大  Esc: 閉じる",
-            Self::En => "Left/Right: Page  L/R: Rotate  Ctrl+Wheel: Zoom  Esc: Close",
-        }
+        &self.strings().preview_shortcuts_hint
     }
 
-    // ダイアログ・ファイル選択
     pub fn dlg_error_title(self) -> &'static str {
-        match self {
-            Self::Ja => "エラー",
-            Self::En => "Error",
-        }
+        &self.strings().dlg_error_title
     }
 
     pub fn dlg_confirm_title(self) -> &'static str {
-        match self {
-            Self::Ja => "確認",
-            Self::En => "Confirm",
-        }
+        &self.strings().dlg_confirm_title
     }
 
     pub fn dlg_confirm_exit(self) -> &'static str {
-        match self {
-            Self::Ja => "保存していない編集内容があります。終了しますか？",
-            Self::En => "You have unsaved changes. Exit anyway?",
-        }
+        &self.strings().dlg_confirm_exit
     }
 
     pub fn dlg_confirm_discard(self) -> &'static str {
-        match self {
-            Self::Ja => "保存していない編集内容を破棄しますか？",
-            Self::En => "Discard unsaved changes?",
-        }
+        &self.strings().dlg_confirm_discard
     }
 
     pub fn dlg_select_pdfs_title(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFファイルを選択",
-            Self::En => "Select PDF Files",
-        }
+        &self.strings().dlg_select_pdfs_title
     }
 
     pub fn dlg_save_pdf_title(self) -> &'static str {
-        match self {
-            Self::Ja => "保存先を選択",
-            Self::En => "Save PDF As",
-        }
+        &self.strings().dlg_save_pdf_title
     }
 
     pub fn dlg_save_text_title(self) -> &'static str {
-        match self {
-            Self::Ja => "抽出テキストを保存",
-            Self::En => "Save Extracted Text",
-        }
+        &self.strings().dlg_save_text_title
     }
 
     pub fn dlg_select_folder_title(self) -> &'static str {
-        match self {
-            Self::Ja => "保存先フォルダーを選択",
-            Self::En => "Select Output Folder",
-        }
+        &self.strings().dlg_select_folder_title
     }
 
     pub fn filter_pdf_name(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFファイル",
-            Self::En => "PDF Files",
-        }
+        &self.strings().filter_pdf_name
     }
 
     pub fn filter_text_name(self) -> &'static str {
-        match self {
-            Self::Ja => "テキストファイル",
-            Self::En => "Text Files",
-        }
+        &self.strings().filter_text_name
     }
 
-    // 警告・通知メッセージ
     pub fn warn_recent_missing(self) -> &'static str {
-        match self {
-            Self::Ja => "ファイルが見つからないため、履歴から取り除きました。",
-            Self::En => "File not found. Removed from recent history.",
-        }
+        &self.strings().warn_recent_missing
     }
 
     pub fn warn_select_rotate(self) -> &'static str {
-        match self {
-            Self::Ja => "回転するページを選択してください。",
-            Self::En => "Select pages to rotate.",
-        }
+        &self.strings().warn_select_rotate
     }
 
     pub fn warn_select_move(self) -> &'static str {
-        match self {
-            Self::Ja => "移動するページを選択してください。",
-            Self::En => "Select pages to move.",
-        }
+        &self.strings().warn_select_move
     }
 
     pub fn warn_select_delete(self) -> &'static str {
-        match self {
-            Self::Ja => "削除するページを選択してください。",
-            Self::En => "Select pages to delete.",
-        }
+        &self.strings().warn_select_delete
     }
 
     pub fn warn_select_export(self) -> &'static str {
-        match self {
-            Self::Ja => "書き出すページを選択してください。",
-            Self::En => "Select pages to export.",
-        }
+        &self.strings().warn_select_export
     }
 
     pub fn warn_enter_password(self) -> &'static str {
-        match self {
-            Self::Ja => "保存用パスワードを入力してください。",
-            Self::En => "Enter a password to protect the output PDF.",
-        }
+        &self.strings().warn_enter_password
     }
 
     pub fn warn_password_mismatch(self) -> &'static str {
-        match self {
-            Self::Ja => "確認用パスワードが一致しません。",
-            Self::En => "Passwords do not match.",
-        }
+        &self.strings().warn_password_mismatch
     }
 
     pub fn busy_loading_pdfs(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを読み込んでいます…",
-            Self::En => "Loading PDF files…",
-        }
+        &self.strings().busy_loading_pdfs
     }
 
     pub fn busy_loading_file(self, file_name: &str) -> String {
-        match self {
-            Self::Ja => format!("{file_name}を読み込んでいます…"),
-            Self::En => format!("Loading {file_name}…"),
-        }
+        self.strings()
+            .busy_loading_file
+            .replace("{file_name}", file_name)
     }
 
     pub fn busy_saving_pdf(self) -> &'static str {
-        match self {
-            Self::Ja => "PDFを保存しています…",
-            Self::En => "Saving PDF…",
-        }
+        &self.strings().busy_saving_pdf
     }
 
     pub fn busy_saving_decrypted(self) -> &'static str {
-        match self {
-            Self::Ja => "暗号化を解除して保存しています…",
-            Self::En => "Saving decrypted PDF…",
-        }
+        &self.strings().busy_saving_decrypted
     }
 
     pub fn busy_exporting_selected(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを書き出しています…",
-            Self::En => "Exporting selected pages…",
-        }
+        &self.strings().busy_exporting_selected
     }
 
     pub fn busy_extracting_text(self) -> &'static str {
-        match self {
-            Self::Ja => "テキストを抽出しています…",
-            Self::En => "Extracting text…",
-        }
+        &self.strings().busy_extracting_text
     }
 
     pub fn busy_extracting_images(self) -> &'static str {
-        match self {
-            Self::Ja => "画像を抽出しています…",
-            Self::En => "Extracting images…",
-        }
+        &self.strings().busy_extracting_images
     }
 
     pub fn toast_loaded_files(self, count: usize) -> String {
-        match self {
-            Self::Ja => format!("{count}個のPDFを読み込みました。"),
-            Self::En => {
-                if count == 1 {
-                    "Loaded 1 PDF file.".to_string()
-                } else {
-                    format!("Loaded {count} PDF files.")
+        let template = if count == 1 {
+            &self.strings().toast_loaded_files_one
+        } else {
+            &self.strings().toast_loaded_files_other
+        };
+        template.replace("{count}", &count.to_string())
+    }
+
+    pub fn toast_saved_edited(self) -> &'static str {
+        &self.strings().toast_saved_edited
+    }
+
+    pub fn toast_saved_decrypted(self) -> &'static str {
+        &self.strings().toast_saved_decrypted
+    }
+
+    pub fn toast_exported_selected(self) -> &'static str {
+        &self.strings().toast_exported_selected
+    }
+
+    pub fn toast_extracted_text(self) -> &'static str {
+        &self.strings().toast_extracted_text
+    }
+
+    pub fn toast_extracted_images(self, count: usize) -> String {
+        let template = if count == 1 {
+            &self.strings().toast_extracted_images_one
+        } else {
+            &self.strings().toast_extracted_images_other
+        };
+        template.replace("{count}", &count.to_string())
+    }
+
+    pub fn toast_cancelled(self) -> &'static str {
+        &self.strings().toast_cancelled
+    }
+
+    pub fn toast_removed_recent(self, name: &str) -> String {
+        self.strings()
+            .toast_removed_recent
+            .replace("{name}", name)
+    }
+
+    pub fn toast_cleared_recent(self) -> &'static str {
+        &self.strings().toast_cleared_recent
+    }
+
+    pub fn toast_rotated_left(self) -> &'static str {
+        &self.strings().toast_rotated_left
+    }
+
+    pub fn toast_rotated_right(self) -> &'static str {
+        &self.strings().toast_rotated_right
+    }
+
+    pub fn toast_moved_pages(self) -> &'static str {
+        &self.strings().toast_moved_pages
+    }
+
+    pub fn toast_deleted_pages(self) -> &'static str {
+        &self.strings().toast_deleted_pages
+    }
+
+    pub fn toast_removed_source(self, name: &str) -> String {
+        self.strings()
+            .toast_removed_source
+            .replace("{name}", name)
+    }
+
+    pub fn toast_reordered_pages(self) -> &'static str {
+        &self.strings().toast_reordered_pages
+    }
+
+    pub fn toast_undone(self) -> &'static str {
+        &self.strings().toast_undone
+    }
+
+    pub fn toast_redone(self) -> &'static str {
+        &self.strings().toast_redone
+    }
+
+    pub fn toast_language_changed(self) -> String {
+        self.strings().toast_language_changed.clone()
+    }
+
+    pub fn format_worker_error(self, error: &WorkerError) -> String {
+        let s = self.strings();
+        match error {
+            WorkerError::Cancelled => s.err_cancelled.clone(),
+            WorkerError::ReadPdf { detail } => s.err_read_pdf.replace("{detail}", detail),
+            WorkerError::ReadPdfPath { path, detail } => s
+                .err_read_pdf_path
+                .replace("{path}", path)
+                .replace("{detail}", detail),
+            WorkerError::OpenPdf { detail } => s.err_open_pdf.replace("{detail}", detail),
+            WorkerError::OpenPdfPath { path, detail } => s
+                .err_open_pdf_path
+                .replace("{path}", path)
+                .replace("{detail}", detail),
+            WorkerError::RenderThumbnail { detail } => {
+                s.err_render_thumbnail.replace("{detail}", detail)
+            }
+            WorkerError::GetPage { detail } => s.err_get_page.replace("{detail}", detail),
+            WorkerError::RenderPreview { detail } => {
+                s.err_render_preview.replace("{detail}", detail)
+            }
+            WorkerError::NoPagesToSave => s.err_no_pages_to_save.clone(),
+            WorkerError::ReadSourcePdf { path, detail } => s
+                .err_read_source_pdf
+                .replace("{path}", path)
+                .replace("{detail}", detail),
+            WorkerError::OpenSourcePdf { detail } => {
+                s.err_open_source_pdf.replace("{detail}", detail)
+            }
+            WorkerError::CreateOutputPdf { detail } => {
+                s.err_create_output_pdf.replace("{detail}", detail)
+            }
+            WorkerError::SourcePdfMissing => s.err_source_pdf_missing.clone(),
+            WorkerError::SourcePageOutOfRange => s.err_source_page_out_of_range.clone(),
+            WorkerError::CopyPage { detail } => s.err_copy_page.replace("{detail}", detail),
+            WorkerError::GetCopiedPage { detail } => {
+                s.err_get_copied_page.replace("{detail}", detail)
+            }
+            WorkerError::SerializePdf { detail } => {
+                s.err_serialize_pdf.replace("{detail}", detail)
+            }
+            WorkerError::ParsePdfForEncrypt { detail } => {
+                s.err_parse_pdf_for_encrypt.replace("{detail}", detail)
+            }
+            WorkerError::InitEncryption { detail } => {
+                s.err_init_encryption.replace("{detail}", detail)
+            }
+            WorkerError::EncryptAes256 { detail } => {
+                s.err_encrypt_aes256.replace("{detail}", detail)
+            }
+            WorkerError::WriteEncryptedPdf { detail } => {
+                s.err_write_encrypted_pdf.replace("{detail}", detail)
+            }
+            WorkerError::SavePdfFile { detail } => s.err_save_pdf_file.replace("{detail}", detail),
+            WorkerError::NoPagesToExtract => s.err_no_pages_to_extract.clone(),
+            WorkerError::ExtractText { detail } => s.err_extract_text.replace("{detail}", detail),
+            WorkerError::NoTextFound => s.err_no_text_found.clone(),
+            WorkerError::SaveTextFile { detail } => {
+                s.err_save_text_file.replace("{detail}", detail)
+            }
+            WorkerError::CreateOutputFolder { detail } => {
+                s.err_create_output_folder.replace("{detail}", detail)
+            }
+            WorkerError::NoImagesFound => s.err_no_images_found.clone(),
+            WorkerError::DecodeEmbeddedImage { detail } => {
+                s.err_decode_embedded_image.replace("{detail}", detail)
+            }
+            WorkerError::SaveImageFile { path, detail } => s
+                .err_save_image_file
+                .replace("{path}", path)
+                .replace("{detail}", detail),
+            WorkerError::PdfiumTempDir { detail } => {
+                s.err_pdfium_temp_dir.replace("{detail}", detail)
+            }
+            WorkerError::PdfiumTempFile { detail } => {
+                s.err_pdfium_temp_file.replace("{detail}", detail)
+            }
+            WorkerError::PdfiumExtractDll { detail } => {
+                s.err_pdfium_extract_dll.replace("{detail}", detail)
+            }
+            WorkerError::PdfiumWriteDll { detail } => {
+                s.err_pdfium_write_dll.replace("{detail}", detail)
+            }
+            WorkerError::PdfiumFlushDll { detail } => {
+                s.err_pdfium_flush_dll.replace("{detail}", detail)
+            }
+            WorkerError::PdfiumPlaceDll { detail } => {
+                s.err_pdfium_place_dll.replace("{detail}", detail)
+            }
+            WorkerError::PdfiumInit { detail } => s.err_pdfium_init.replace("{detail}", detail),
+            WorkerError::SafeIoParentDir => s.err_safe_io_parent_dir.clone(),
+            WorkerError::SafeIoTempMissing => s.err_safe_io_temp_missing.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use unicode_segmentation::UnicodeSegmentation;
+
+    use super::*;
+
+    fn raw_locale_files() -> [(Language, &'static str, &'static str); 6] {
+        [
+            (Language::Ja, "ja.json", RAW_JA),
+            (Language::En, "en.json", RAW_EN),
+            (Language::ZhHans, "zh-Hans.json", RAW_ZH_HANS),
+            (Language::ZhHant, "zh-Hant.json", RAW_ZH_HANT),
+            (Language::Th, "th.json", RAW_TH),
+            (Language::Es, "es.json", RAW_ES),
+        ]
+    }
+
+    fn extract_placeholders(template: &str) -> BTreeSet<String> {
+        let mut set = BTreeSet::new();
+        let mut rest = template;
+        while let Some(start) = rest.find('{') {
+            let after_start = &rest[start + 1..];
+            if let Some(end) = after_start.find('}') {
+                set.insert(after_start[..end].to_string());
+                rest = &after_start[end + 1..];
+            } else {
+                break;
+            }
+        }
+        set
+    }
+
+    fn contains_kana(s: &str) -> bool {
+        s.chars()
+            .any(|c| ('\u{3040}'..='\u{309F}').contains(&c) || ('\u{30A0}'..='\u{30FF}').contains(&c))
+    }
+
+    #[test]
+    fn all_locale_jsons_deserialize_and_match_keys_and_placeholders() {
+        let base: BTreeMap<String, String> =
+            serde_json::from_str(RAW_JA).expect("ja.json must parse as map");
+        let base_keys: BTreeSet<&String> = base.keys().collect();
+
+        for (lang, name, raw) in raw_locale_files() {
+            // 型付き struct での厳密デシリアライズ確認
+            let _typed: LocaleStrings = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("{name} failed typed deserialization: {e}"));
+
+            let map: BTreeMap<String, String> = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("{name} failed map deserialization: {e}"));
+            let keys: BTreeSet<&String> = map.keys().collect();
+            assert_eq!(
+                keys, base_keys,
+                "key set mismatch in {name} compared to ja.json"
+            );
+
+            for (key, value) in &map {
+                assert!(
+                    !value.trim().is_empty(),
+                    "empty translation value for {name}::{key}"
+                );
+                let expected_ph = extract_placeholders(&base[key]);
+                let actual_ph = extract_placeholders(value);
+                assert_eq!(
+                    actual_ph, expected_ph,
+                    "placeholder mismatch for {name}::{key} (value={value:?})"
+                );
+                if lang != Language::Ja {
+                    assert!(
+                        !contains_kana(value),
+                        "unexpected Japanese kana in {name}::{key}: {value:?}"
+                    );
                 }
             }
         }
     }
 
-    pub fn toast_saved_edited(self) -> &'static str {
-        match self {
-            Self::Ja => "編集したPDFを保存しました。",
-            Self::En => "Saved edited PDF.",
+    #[test]
+    fn language_serde_u8_and_os_locale_detection() {
+        let mut seen_u8 = BTreeSet::new();
+        for &lang in Language::ALL {
+            let code = lang.to_u8();
+            assert!(seen_u8.insert(code), "duplicate u8 code {code}");
+            assert_eq!(Language::from_u8(code), lang);
+
+            let json = serde_json::to_string(&lang).unwrap();
+            let decoded: Language = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, lang);
         }
+
+        // 既存 settings.json およびエイリアス互換
+        assert_eq!(serde_json::from_str::<Language>("\"ja\"").unwrap(), Language::Ja);
+        assert_eq!(serde_json::from_str::<Language>("\"en\"").unwrap(), Language::En);
+        assert_eq!(
+            serde_json::from_str::<Language>("\"zh-hans\"").unwrap(),
+            Language::ZhHans
+        );
+        assert_eq!(
+            serde_json::from_str::<Language>("\"zh-hant\"").unwrap(),
+            Language::ZhHant
+        );
+        assert_eq!(
+            serde_json::from_str::<Language>("\"zh-CN\"").unwrap(),
+            Language::ZhHans
+        );
+        assert_eq!(
+            serde_json::from_str::<Language>("\"zh-TW\"").unwrap(),
+            Language::ZhHant
+        );
+
+        // Windows 表示言語自動判定
+        assert_eq!(Language::from_locale_tag("ja-JP"), Language::Ja);
+        assert_eq!(Language::from_locale_tag("ja"), Language::Ja);
+        assert_eq!(Language::from_locale_tag("zh-TW"), Language::ZhHant);
+        assert_eq!(Language::from_locale_tag("zh-HK"), Language::ZhHant);
+        assert_eq!(Language::from_locale_tag("zh-MO"), Language::ZhHant);
+        assert_eq!(Language::from_locale_tag("zh-Hant"), Language::ZhHant);
+        assert_eq!(Language::from_locale_tag("zh-Hant-TW"), Language::ZhHant);
+        assert_eq!(Language::from_locale_tag("zh_HK"), Language::ZhHant);
+        assert_eq!(Language::from_locale_tag("zh-CN"), Language::ZhHans);
+        assert_eq!(Language::from_locale_tag("zh-SG"), Language::ZhHans);
+        assert_eq!(Language::from_locale_tag("zh-Hans-CN"), Language::ZhHans);
+        assert_eq!(Language::from_locale_tag("zh"), Language::ZhHans);
+        assert_eq!(Language::from_locale_tag("th-TH"), Language::Th);
+        assert_eq!(Language::from_locale_tag("th"), Language::Th);
+        assert_eq!(Language::from_locale_tag("es-ES"), Language::Es);
+        assert_eq!(Language::from_locale_tag("es-MX"), Language::Es);
+        assert_eq!(Language::from_locale_tag("es-419"), Language::Es);
+        assert_eq!(Language::from_locale_tag("en-US"), Language::En);
+        assert_eq!(Language::from_locale_tag("fr-FR"), Language::En);
+        assert_eq!(Language::from_locale_tag(""), Language::En);
+        assert_eq!(Language::from_locale_tags::<&str>(&[]), Language::En);
+        assert_eq!(
+            Language::from_locale_tags(&["th-TH", "en-US"]),
+            Language::Th
+        );
     }
 
-    pub fn toast_saved_decrypted(self) -> &'static str {
-        match self {
-            Self::Ja => "暗号化を解除したPDFを保存しました。",
-            Self::En => "Saved decrypted PDF.",
-        }
-    }
+    #[test]
+    fn all_worker_errors_render_cleanly_in_all_languages() {
+        let sample_errors = vec![
+            WorkerError::Cancelled,
+            WorkerError::ReadPdf { detail: "io".into() },
+            WorkerError::ReadPdfPath { path: "a.pdf".into(), detail: "io".into() },
+            WorkerError::OpenPdf { detail: "bad".into() },
+            WorkerError::OpenPdfPath { path: "a.pdf".into(), detail: "bad".into() },
+            WorkerError::RenderThumbnail { detail: "err".into() },
+            WorkerError::GetPage { detail: "err".into() },
+            WorkerError::RenderPreview { detail: "err".into() },
+            WorkerError::NoPagesToSave,
+            WorkerError::ReadSourcePdf { path: "s.pdf".into(), detail: "io".into() },
+            WorkerError::OpenSourcePdf { detail: "bad".into() },
+            WorkerError::CreateOutputPdf { detail: "err".into() },
+            WorkerError::SourcePdfMissing,
+            WorkerError::SourcePageOutOfRange,
+            WorkerError::CopyPage { detail: "err".into() },
+            WorkerError::GetCopiedPage { detail: "err".into() },
+            WorkerError::SerializePdf { detail: "err".into() },
+            WorkerError::ParsePdfForEncrypt { detail: "err".into() },
+            WorkerError::InitEncryption { detail: "err".into() },
+            WorkerError::EncryptAes256 { detail: "err".into() },
+            WorkerError::WriteEncryptedPdf { detail: "err".into() },
+            WorkerError::SavePdfFile { detail: "err".into() },
+            WorkerError::NoPagesToExtract,
+            WorkerError::ExtractText { detail: "err".into() },
+            WorkerError::NoTextFound,
+            WorkerError::SaveTextFile { detail: "err".into() },
+            WorkerError::CreateOutputFolder { detail: "err".into() },
+            WorkerError::NoImagesFound,
+            WorkerError::DecodeEmbeddedImage { detail: "err".into() },
+            WorkerError::SaveImageFile { path: "p1-1.png".into(), detail: "err".into() },
+            WorkerError::PdfiumTempDir { detail: "err".into() },
+            WorkerError::PdfiumTempFile { detail: "err".into() },
+            WorkerError::PdfiumExtractDll { detail: "err".into() },
+            WorkerError::PdfiumWriteDll { detail: "err".into() },
+            WorkerError::PdfiumFlushDll { detail: "err".into() },
+            WorkerError::PdfiumPlaceDll { detail: "err".into() },
+            WorkerError::PdfiumInit { detail: "err".into() },
+            WorkerError::SafeIoParentDir,
+            WorkerError::SafeIoTempMissing,
+        ];
 
-    pub fn toast_exported_selected(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページをPDFへ書き出しました。",
-            Self::En => "Exported selected pages to PDF.",
-        }
-    }
-
-    pub fn toast_extracted_text(self) -> &'static str {
-        match self {
-            Self::Ja => "テキストを保存しました。",
-            Self::En => "Saved extracted text.",
-        }
-    }
-
-    pub fn toast_extracted_images(self, count: usize) -> String {
-        match self {
-            Self::Ja => format!("埋め込み画像を保存しました（{count}件）。"),
-            Self::En => format!("Saved {count} embedded image(s)."),
-        }
-    }
-
-    pub fn toast_cancelled(self) -> &'static str {
-        match self {
-            Self::Ja => "処理をキャンセルしました。",
-            Self::En => "Operation cancelled.",
-        }
-    }
-
-    pub fn toast_removed_recent(self, name: &str) -> String {
-        match self {
-            Self::Ja => format!("{name}を履歴から削除しました。"),
-            Self::En => format!("Removed {name} from recent files."),
-        }
-    }
-
-    pub fn toast_cleared_recent(self) -> &'static str {
-        match self {
-            Self::Ja => "最近使ったファイルを消去しました。",
-            Self::En => "Cleared recent files.",
-        }
-    }
-
-    pub fn toast_rotated_left(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを左へ回転しました。",
-            Self::En => "Rotated selected pages left.",
-        }
-    }
-
-    pub fn toast_rotated_right(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを右へ回転しました。",
-            Self::En => "Rotated selected pages right.",
-        }
-    }
-
-    pub fn toast_moved_pages(self) -> &'static str {
-        match self {
-            Self::Ja => "選択ページを移動しました。",
-            Self::En => "Moved selected pages.",
-        }
-    }
-
-    pub fn toast_deleted_pages(self) -> &'static str {
-        match self {
-            Self::Ja => "選択したページを編集対象から削除しました。",
-            Self::En => "Deleted selected pages.",
-        }
-    }
-
-    pub fn toast_removed_source(self, name: &str) -> String {
-        match self {
-            Self::Ja => format!("{name}を編集対象から外しました。"),
-            Self::En => format!("Removed {name} from workspace."),
-        }
-    }
-
-    pub fn toast_reordered_pages(self) -> &'static str {
-        match self {
-            Self::Ja => "ページを並び替えました。",
-            Self::En => "Reordered pages.",
-        }
-    }
-
-    pub fn toast_undone(self) -> &'static str {
-        match self {
-            Self::Ja => "編集操作を元に戻しました。",
-            Self::En => "Undid last edit.",
-        }
-    }
-
-    pub fn toast_redone(self) -> &'static str {
-        match self {
-            Self::Ja => "編集操作をやり直しました。",
-            Self::En => "Redid edit.",
-        }
-    }
-
-    pub fn toast_language_changed(self) -> String {
-        match self {
-            Self::Ja => "表示言語を日本語に切り替えました。".to_string(),
-            Self::En => "Switched language to English.".to_string(),
-        }
-    }
-
-    pub fn translate_worker_error(self, raw: &str) -> String {
-        match self {
-            Self::Ja => raw.to_string(),
-            Self::En => match raw {
-                "テキストが見つかりませんでした。画像PDFにはOCRが必要です。" => {
-                    "No text found. Scanned image PDFs require OCR.".to_string()
+        for &lang in Language::ALL {
+            for err in &sample_errors {
+                let rendered = lang.format_worker_error(err);
+                assert!(
+                    !rendered.trim().is_empty(),
+                    "empty worker error for {lang:?} / {err:?}"
+                );
+                assert!(
+                    !rendered.contains('{') && !rendered.contains('}'),
+                    "unreplaced placeholder in {lang:?} / {err:?}: {rendered}"
+                );
+                if matches!(lang, Language::En | Language::Es | Language::Th) {
+                    assert!(
+                        !contains_kana(&rendered),
+                        "kana leaked in {lang:?} / {err:?}: {rendered}"
+                    );
                 }
-                "埋め込み画像が見つかりませんでした。" => {
-                    "No embedded images found.".to_string()
-                }
-                "処理をキャンセルしました。" => "Operation cancelled.".to_string(),
-                _ => raw.to_string(),
-            },
+            }
+        }
+    }
+
+    #[test]
+    fn pluralization_is_grammatically_correct_in_english_and_spanish() {
+        assert_eq!(Language::En.page_count_label(1), "1 page");
+        assert_eq!(Language::En.page_count_label(3), "3 pages");
+        assert_eq!(
+            Language::En.status_selection_text(1, 0),
+            "1 page | Select pages to edit"
+        );
+        assert_eq!(
+            Language::En.status_selection_text(5, 1),
+            "5 pages | 1 selected"
+        );
+        assert_eq!(
+            Language::En.toast_extracted_images(1),
+            "Saved 1 embedded image."
+        );
+        assert_eq!(
+            Language::En.toast_extracted_images(2),
+            "Saved 2 embedded images."
+        );
+
+        assert_eq!(Language::Es.page_count_label(1), "1 página");
+        assert_eq!(Language::Es.page_count_label(3), "3 páginas");
+        assert_eq!(
+            Language::Es.status_selection_text(1, 1),
+            "1 página | 1 seleccionada"
+        );
+        assert_eq!(
+            Language::Es.status_selection_text(4, 2),
+            "4 páginas | 2 seleccionadas"
+        );
+        assert_eq!(
+            Language::Es.toast_loaded_files(1),
+            "Se cargó 1 archivo PDF."
+        );
+        assert_eq!(
+            Language::Es.toast_loaded_files(2),
+            "Se cargaron 2 archivos PDF."
+        );
+        assert_eq!(
+            Language::Es.toast_extracted_images(1),
+            "Se guardó 1 imagen incrustada."
+        );
+        assert_eq!(
+            Language::Es.toast_extracted_images(3),
+            "Se guardaron 3 imágenes incrustadas."
+        );
+    }
+
+    #[test]
+    fn narrow_ui_labels_stay_within_length_budgets() {
+        let budgets: &[(&str, usize)] = &[
+            ("btn_new", 10),
+            ("btn_open", 10),
+            ("btn_add", 10),
+            ("btn_undo", 12),
+            ("btn_redo", 12),
+            ("btn_save", 12),
+            ("btn_rotate_left", 14),
+            ("btn_rotate_right", 14),
+            ("btn_move_prev", 14),
+            ("btn_move_next", 14),
+            ("select_all", 16),
+            ("clear_selection", 16),
+            ("card_move_label", 8),
+            ("preview_fit", 10),
+            ("btn_cancel", 12),
+            ("btn_close", 12),
+        ];
+
+        for (_, name, raw) in raw_locale_files() {
+            let map: BTreeMap<String, String> = serde_json::from_str(raw).unwrap();
+            for &(key, max_graphemes) in budgets {
+                let val = &map[key];
+                let count = val.graphemes(true).count();
+                assert!(
+                    count <= max_graphemes,
+                    "narrow UI label {name}::{key} too long ({count} > {max_graphemes}): {val:?}"
+                );
+            }
+        }
+
+        for &lang in Language::ALL {
+            assert!(
+                lang.code().graphemes(true).count() <= 4,
+                "lang code too long: {}",
+                lang.code()
+            );
         }
     }
 }
