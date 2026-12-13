@@ -1,11 +1,11 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, point, prelude::*, px, relative, size,
+    AnyView, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId, Hsla,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle,
+    Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -28,6 +28,8 @@ actions!(
         Copy,
         Submit,
         Escape,
+        Tab,
+        ShiftTab,
     ]
 );
 
@@ -47,6 +49,8 @@ pub fn register_key_bindings(cx: &mut App) {
         KeyBinding::new("ctrl-x", Cut, Some("PdfTextInput")),
         KeyBinding::new("enter", Submit, Some("PdfTextInput")),
         KeyBinding::new("escape", Escape, Some("PdfTextInput")),
+        KeyBinding::new("tab", Tab, Some("PdfTextInput")),
+        KeyBinding::new("shift-tab", ShiftTab, Some("PdfTextInput")),
     ]);
 }
 
@@ -54,6 +58,9 @@ pub fn register_key_bindings(cx: &mut App) {
 pub enum TextInputEvent {
     Submit,
     Escape,
+    FocusNext,
+    FocusPrev,
+    Changed,
 }
 
 pub struct TextInput {
@@ -62,6 +69,10 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     masked: bool,
+    allow_mask_toggle: bool,
+    tip_show_password: SharedString,
+    tip_hide_password: SharedString,
+    tooltip_font: Option<Font>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -94,6 +105,10 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: placeholder.into(),
             masked,
+            allow_mask_toggle: masked,
+            tip_show_password: SharedString::default(),
+            tip_hide_password: SharedString::default(),
+            tooltip_font: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -114,12 +129,39 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            self.scroll_offset_x = px(0.0);
+            cx.notify();
+        }
+    }
+
+    pub fn set_mask_toggle_tips(
+        &mut self,
+        show_tip: impl Into<SharedString>,
+        hide_tip: impl Into<SharedString>,
+        font: Font,
+        cx: &mut Context<Self>,
+    ) {
+        self.tip_show_password = show_tip.into();
+        self.tip_hide_password = hide_tip.into();
+        self.tooltip_font = Some(font);
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content = SharedString::default();
         self.selected_range = 0..0;
         self.selection_reversed = false;
         self.marked_range = None;
         self.scroll_offset_x = px(0.0);
+        cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
 
@@ -332,6 +374,14 @@ impl TextInput {
         cx.emit(TextInputEvent::Escape);
     }
 
+    fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::FocusNext);
+    }
+
+    fn shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputEvent::FocusPrev);
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -447,6 +497,7 @@ impl EntityInputHandler for TextInput {
         self.selection_reversed = false;
         self.marked_range = None;
 
+        cx.emit(TextInputEvent::Changed);
         cx.notify();
     }
 
@@ -771,6 +822,11 @@ impl Render for TextInput {
             self.theme.border_subtle
         };
 
+        let allow_toggle = self.allow_mask_toggle;
+        let is_masked = self.masked;
+        let toggle_id = SharedString::from(format!("{}-mask-toggle", self.id));
+        let t = self.theme;
+
         div()
             .id(self.id.clone())
             .key_context("PdfTextInput")
@@ -778,9 +834,11 @@ impl Render for TextInput {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .h(px(38.0))
-            .px(px(10.0))
+            .pl(px(10.0))
+            .pr(if allow_toggle { px(6.0) } else { px(10.0) })
             .flex()
             .items_center()
+            .gap(px(4.0))
             .bg(self.theme.bg)
             .border_1()
             .border_color(border_color)
@@ -800,6 +858,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::shift_tab))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -807,11 +867,86 @@ impl Render for TextInput {
             .text_size(px(13.0))
             .line_height(px(26.0))
             .text_color(self.theme.text_primary)
-            .child(InputTextElement {
-                input: cx.entity(),
-                accent: self.theme.accent,
-                selection_bg: self.theme.selection_bg,
-                placeholder_color: self.theme.text_muted,
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(InputTextElement {
+                        input: cx.entity(),
+                        accent: self.theme.accent,
+                        selection_bg: self.theme.selection_bg,
+                        placeholder_color: self.theme.text_muted,
+                    }),
+            )
+            .when(allow_toggle, |el| {
+                let tip_text = if is_masked {
+                    self.tip_show_password.clone()
+                } else {
+                    self.tip_hide_password.clone()
+                };
+                let tip_font = self.tooltip_font.clone();
+                let mut btn = div()
+                    .id(toggle_id)
+                    .flex_shrink_0()
+                    .h(px(24.0))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(t.card_bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(if is_masked { t.text_muted } else { t.accent })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.card_hover).border_color(t.border_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_masked(!this.masked, cx);
+                    }));
+                if !tip_text.is_empty() {
+                    btn = btn.tooltip(move |_, cx| -> AnyView {
+                        let txt = tip_text.clone();
+                        let font = tip_font.clone();
+                        cx.new(move |_| SimpleInputTooltip {
+                            text: txt,
+                            theme: t,
+                            font,
+                        })
+                        .into()
+                    });
+                }
+                el.child(btn.child(if is_masked { "Abc" } else { "•••" }))
             })
+    }
+}
+
+struct SimpleInputTooltip {
+    text: SharedString,
+    theme: Theme,
+    font: Option<Font>,
+}
+
+impl Render for SimpleInputTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let mut el = div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(5.0))
+            .bg(t.card_elevated)
+            .border_1()
+            .border_color(t.border_subtle)
+            .shadow_md()
+            .text_size(px(11.0))
+            .text_color(t.text_primary);
+        if let Some(font) = &self.font {
+            el = el.font(font.clone());
+        }
+        el.child(self.text.clone())
     }
 }

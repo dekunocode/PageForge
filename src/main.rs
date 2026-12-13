@@ -13,11 +13,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Bounds, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size,
+};
 use gpui_platform::application;
 
 use crate::i18n::Language;
-use crate::recent::RecentFilesStore;
+use crate::recent::{
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecentFilesStore, StoredWindowBounds,
+    resolve_window_bounds,
+};
 use crate::ui::main_view::{MainView, register_workspace_key_bindings};
 use crate::ui::text_input;
 use crate::win32::{confirm_dialog_async, extract_hwnd};
@@ -35,9 +40,27 @@ fn collect_startup_pdfs() -> Vec<PathBuf> {
         .collect()
 }
 
+fn save_current_window_bounds(window: &Window) {
+    let wb = window.window_bounds();
+    let (b, maximized) = match wb {
+        WindowBounds::Maximized(b) => (b, true),
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+    };
+    let stored = StoredWindowBounds {
+        x: f32::from(b.origin.x),
+        y: f32::from(b.origin.y),
+        width: f32::from(b.size.width),
+        height: f32::from(b.size.height),
+        maximized,
+    };
+    RecentFilesStore::default_location().save_window_bounds(stored);
+}
+
 fn main() {
     let startup_paths = collect_startup_pdfs();
-    let initial_lang = RecentFilesStore::default_location().load_language();
+    let store = RecentFilesStore::default_location();
+    let initial_lang = store.load_language();
+    let stored_bounds = store.load_window_bounds();
     let dirty_flag = Arc::new(AtomicBool::new(false));
     let close_prompt_open = Arc::new(AtomicBool::new(false));
     let lang_code = Arc::new(AtomicU8::new(initial_lang.to_u8()));
@@ -46,7 +69,39 @@ fn main() {
         text_input::register_key_bindings(cx);
         register_workspace_key_bindings(cx);
 
-        let bounds = Bounds::centered(None, size(px(1080.0), px(680.0)), cx);
+        let display_rects: Vec<(f32, f32, f32, f32)> = cx
+            .displays()
+            .into_iter()
+            .map(|d| {
+                let b = d.bounds();
+                (
+                    f32::from(b.origin.x),
+                    f32::from(b.origin.y),
+                    f32::from(b.size.width),
+                    f32::from(b.size.height),
+                )
+            })
+            .collect();
+
+        let window_bounds =
+            if let Some(sb) = resolve_window_bounds(stored_bounds, &display_rects) {
+                let rect = Bounds::new(
+                    point(px(sb.x), px(sb.y)),
+                    size(px(sb.width), px(sb.height)),
+                );
+                if sb.maximized {
+                    WindowBounds::Maximized(rect)
+                } else {
+                    WindowBounds::Windowed(rect)
+                }
+            } else {
+                WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1080.0), px(680.0)),
+                    cx,
+                ))
+            };
+
         let paths = startup_paths.clone();
         let dirty_for_view = Arc::clone(&dirty_flag);
         let dirty_for_close = Arc::clone(&dirty_flag);
@@ -56,8 +111,8 @@ fn main() {
 
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(820.0), px(540.0))),
+                window_bounds: Some(window_bounds),
+                window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(initial_lang.app_title().into()),
                     ..Default::default()
@@ -69,6 +124,7 @@ fn main() {
             move |window, cx| {
                 window.on_window_should_close(cx, move |window, cx| {
                     if !dirty_for_close.load(Ordering::SeqCst) {
+                        save_current_window_bounds(window);
                         return true;
                     }
                     if prompt_open_for_close.swap(true, Ordering::SeqCst) {
@@ -86,6 +142,7 @@ fn main() {
                             if confirmed {
                                 dirty_flag.store(false, Ordering::SeqCst);
                                 let _ = cx.update(|window, _| {
+                                    save_current_window_bounds(window);
                                     window.remove_window();
                                 });
                             }

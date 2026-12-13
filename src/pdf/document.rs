@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use lopdf::Document as LopdfDocument;
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
@@ -10,9 +11,63 @@ use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use pdfium_render::prelude::*;
 use rand::RngCore;
 
-use crate::model::{PageSpec, RawThumbnail, normalize_rotation};
+use crate::model::{ExtractedPageText, PageSpec, RawThumbnail, normalize_rotation};
 use crate::pdf::error::WorkerError;
 use crate::safe_io::{self, SafeIoError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressPhase {
+    LoadingPages,
+    BuildingPdf,
+    EncryptingPdf,
+    ExtractingText,
+    ExtractingImages,
+}
+
+struct ProgressThrottle<'a> {
+    cb: Option<&'a mut dyn FnMut(ProgressPhase, usize, usize)>,
+    last_emit: Instant,
+}
+
+impl<'a> ProgressThrottle<'a> {
+    fn new(cb: Option<&'a mut dyn FnMut(ProgressPhase, usize, usize)>) -> Self {
+        Self {
+            cb,
+            last_emit: Instant::now() - Duration::from_secs(1),
+        }
+    }
+
+    fn emit(&mut self, phase: ProgressPhase, current: usize, total: usize, force: bool) {
+        let Some(cb) = self.cb.as_deref_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if force
+            || current <= 1
+            || (total > 0 && current >= total)
+            || now.duration_since(self.last_emit) >= Duration::from_millis(75)
+        {
+            self.last_emit = now;
+            cb(phase, current, total);
+        }
+    }
+}
+
+/// 既存ファイルと衝突しない出力パスを生成する（衝突時は `stem (2).ext`, `stem (3).ext` ...）。
+pub fn unique_output_file_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = dir.join(format!("{stem} ({suffix}).{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
 
 fn map_safe_io_pdf_error(err: SafeIoError) -> WorkerError {
     match err {
@@ -57,6 +112,7 @@ pub fn load_thumbnails(
     path: &Path,
     password: Option<&str>,
     cancel: &AtomicBool,
+    progress: Option<&mut dyn FnMut(ProgressPhase, usize, usize)>,
 ) -> Result<ThumbnailLoadOutcome, WorkerError> {
     check_cancelled(cancel)?;
     let bytes = fs::read(path).map_err(|e| WorkerError::ReadPdfPath {
@@ -85,9 +141,12 @@ pub fn load_thumbnails(
         .clear_before_rendering(true)
         .set_clear_color(PdfColor::WHITE);
 
-    let mut thumbnails = Vec::with_capacity(doc.pages().len() as usize);
-    for page in doc.pages().iter() {
+    let total_pages = doc.pages().len() as usize;
+    let mut throttle = ProgressThrottle::new(progress);
+    let mut thumbnails = Vec::with_capacity(total_pages);
+    for (idx, page) in doc.pages().iter().enumerate() {
         check_cancelled(cancel)?;
+        throttle.emit(ProgressPhase::LoadingPages, idx + 1, total_pages, false);
         let bitmap = page
             .render_with_config(&render_config)
             .map_err(|e| WorkerError::RenderThumbnail {
@@ -109,20 +168,17 @@ pub fn load_thumbnails(
     Ok(ThumbnailLoadOutcome::Success(thumbnails))
 }
 
-/// 単一ページをプレビュー用の高解像度 BGRA 画像としてレンダリングする。
-pub fn render_page_preview(
+/// 既に読み込み済みの PDF バイト列から単一ページを高解像度 BGRA 画像としてレンダリングする。
+pub fn render_page_preview_from_bytes(
     pdfium: &Pdfium,
+    bytes: &[u8],
     spec: &PageSpec,
     max_dim_px: i32,
     cancel: &AtomicBool,
 ) -> Result<RawThumbnail, WorkerError> {
     check_cancelled(cancel)?;
-    let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdfPath {
-        path: spec.source_path.display().to_string(),
-        detail: e.to_string(),
-    })?;
     let doc = pdfium
-        .load_pdf_from_byte_vec(bytes, spec.source_password.as_deref())
+        .load_pdf_from_byte_slice(bytes, spec.source_password.as_deref())
         .map_err(|e| WorkerError::OpenPdf {
             detail: e.to_string(),
         })?;
@@ -173,6 +229,22 @@ pub fn render_page_preview(
     })
 }
 
+/// 単一ページをプレビュー用の高解像度 BGRA 画像としてレンダリングする。
+#[cfg(test)]
+pub fn render_page_preview(
+    pdfium: &Pdfium,
+    spec: &PageSpec,
+    max_dim_px: i32,
+    cancel: &AtomicBool,
+) -> Result<RawThumbnail, WorkerError> {
+    check_cancelled(cancel)?;
+    let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdfPath {
+        path: spec.source_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    render_page_preview_from_bytes(pdfium, &bytes, spec, max_dim_px, cancel)
+}
+
 fn normalize_bgra_stride(raw: &[u8], width: usize, height: usize) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec::new();
@@ -215,6 +287,7 @@ fn build_pdf_bytes_from_specs(
     pdfium: &Pdfium,
     pages: &[PageSpec],
     cancel: &AtomicBool,
+    throttle: &mut ProgressThrottle<'_>,
 ) -> Result<Vec<u8>, WorkerError> {
     if pages.is_empty() {
         return Err(WorkerError::NoPagesToSave);
@@ -244,8 +317,10 @@ fn build_pdf_bytes_from_specs(
             detail: e.to_string(),
         })?;
 
+    let total = pages.len();
     for (dest_idx, spec) in pages.iter().enumerate() {
         check_cancelled(cancel)?;
+        throttle.emit(ProgressPhase::BuildingPdf, dest_idx + 1, total, false);
         let key = spec.source_path.to_string_lossy().to_lowercase();
         let src = source_docs
             .get(&key)
@@ -338,12 +413,17 @@ pub fn save_pages(
     output_path: &Path,
     output_password: Option<&str>,
     cancel: &AtomicBool,
+    progress: Option<&mut dyn FnMut(ProgressPhase, usize, usize)>,
 ) -> Result<(), WorkerError> {
-    let raw_bytes = build_pdf_bytes_from_specs(pdfium, pages, cancel)?;
+    let mut throttle = ProgressThrottle::new(progress);
+    let raw_bytes = build_pdf_bytes_from_specs(pdfium, pages, cancel, &mut throttle)?;
     check_cancelled(cancel)?;
 
     let final_bytes = match output_password {
-        Some(pwd) if !pwd.is_empty() => encrypt_pdf_bytes_aes256(&raw_bytes, pwd)?,
+        Some(pwd) if !pwd.is_empty() => {
+            throttle.emit(ProgressPhase::EncryptingPdf, 0, 0, true);
+            encrypt_pdf_bytes_aes256(&raw_bytes, pwd)?
+        }
         _ => raw_bytes,
     };
 
@@ -351,21 +431,32 @@ pub fn save_pages(
     safe_io::write_bytes_atomic(output_path, &final_bytes).map_err(map_safe_io_pdf_error)
 }
 
-pub fn extract_text(
+pub fn save_text_with_bom(output_path: &Path, text: &str) -> Result<(), WorkerError> {
+    let mut with_bom = Vec::with_capacity(3 + text.len());
+    with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    with_bom.extend_from_slice(text.as_bytes());
+    safe_io::write_bytes_atomic(output_path, &with_bom).map_err(map_safe_io_text_error)
+}
+
+pub fn extract_text_pages(
     pdfium: &Pdfium,
     pages: &[PageSpec],
-    output_path: &Path,
     cancel: &AtomicBool,
-) -> Result<(), WorkerError> {
+    progress: Option<&mut dyn FnMut(ProgressPhase, usize, usize)>,
+) -> Result<Vec<ExtractedPageText>, WorkerError> {
     if pages.is_empty() {
         return Err(WorkerError::NoPagesToExtract);
     }
 
+    let mut throttle = ProgressThrottle::new(progress);
     let mut source_docs: HashMap<String, PdfDocument<'_>> = HashMap::new();
-    let mut result = String::new();
+    let mut extracted = Vec::with_capacity(pages.len());
+    let mut has_any_text = false;
+    let total = pages.len();
 
-    for spec in pages {
+    for (display_idx, spec) in pages.iter().enumerate() {
         check_cancelled(cancel)?;
+        throttle.emit(ProgressPhase::ExtractingText, display_idx + 1, total, false);
         let key = spec.source_path.to_string_lossy().to_lowercase();
         if !source_docs.contains_key(&key) {
             let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdf {
@@ -403,22 +494,47 @@ pub fn extract_text(
                 .collect();
         }
 
-        if !result.is_empty() {
-            result.push_str("\r\n\r\n");
+        if !text.trim().is_empty() {
+            has_any_text = true;
         }
-        result.push_str(&text);
+        let source_file_name = spec
+            .source_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown.pdf")
+            .to_string();
+        extracted.push(ExtractedPageText {
+            display_page_number: display_idx + 1,
+            original_page_number: spec.original_index + 1,
+            source_file_name,
+            text,
+        });
     }
 
-    if result.trim().is_empty() {
+    if !has_any_text {
         return Err(WorkerError::NoTextFound);
     }
 
-    check_cancelled(cancel)?;
-    let mut with_bom = Vec::with_capacity(3 + result.len());
-    with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-    with_bom.extend_from_slice(result.as_bytes());
+    Ok(extracted)
+}
 
-    safe_io::write_bytes_atomic(output_path, &with_bom).map_err(map_safe_io_text_error)
+#[cfg(test)]
+pub fn extract_text(
+    pdfium: &Pdfium,
+    pages: &[PageSpec],
+    output_path: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), WorkerError> {
+    let extracted = extract_text_pages(pdfium, pages, cancel, None)?;
+    check_cancelled(cancel)?;
+    let mut result = String::new();
+    for item in extracted {
+        if !result.is_empty() {
+            result.push_str("\r\n\r\n");
+        }
+        result.push_str(&item.text);
+    }
+    save_text_with_bom(output_path, &result)
 }
 
 pub fn extract_images(
@@ -426,6 +542,7 @@ pub fn extract_images(
     pages: &[PageSpec],
     output_dir: &Path,
     cancel: &AtomicBool,
+    progress: Option<&mut dyn FnMut(ProgressPhase, usize, usize)>,
 ) -> Result<usize, WorkerError> {
     if pages.is_empty() {
         return Err(WorkerError::NoPagesToExtract);
@@ -435,11 +552,19 @@ pub fn extract_images(
         detail: e.to_string(),
     })?;
 
+    let mut throttle = ProgressThrottle::new(progress);
     let mut source_docs: HashMap<String, PdfDocument<'_>> = HashMap::new();
     let mut total_count = 0usize;
+    let total_pages = pages.len();
 
     for (display_idx, spec) in pages.iter().enumerate() {
         check_cancelled(cancel)?;
+        throttle.emit(
+            ProgressPhase::ExtractingImages,
+            display_idx + 1,
+            total_pages,
+            false,
+        );
         let key = spec.source_path.to_string_lossy().to_lowercase();
         if !source_docs.contains_key(&key) {
             let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadPdf {
@@ -504,7 +629,8 @@ fn extract_images_from_object(
                 .map_err(|e| WorkerError::DecodeEmbeddedImage {
                     detail: e.to_string(),
                 })?;
-            let out_file = output_dir.join(format!("p{page_no}-{}.png", *image_no));
+            let stem = format!("p{page_no}-{}", *image_no);
+            let out_file = unique_output_file_path(output_dir, &stem, "png");
             dyn_img.save(&out_file).map_err(|e| WorkerError::SaveImageFile {
                 path: out_file.display().to_string(),
                 detail: e.to_string(),
@@ -637,7 +763,7 @@ mod tests {
         create_sample_pdf_with_text_and_image(&p2, "Hello Page Two", false);
 
         // 1. サムネイル生成確認
-        match load_thumbnails(&pdfium, &p1, None, &cancel).unwrap() {
+        match load_thumbnails(&pdfium, &p1, None, &cancel, None).unwrap() {
             ThumbnailLoadOutcome::Success(thumbs) => {
                 assert_eq!(thumbs.len(), 1);
                 assert!(thumbs[0].width > 0 && thumbs[0].height > 0);
@@ -672,22 +798,30 @@ mod tests {
                 source_password: None,
             },
         ];
-        save_pages(&pdfium, &specs, &encrypted_out, Some("secret123"), &cancel).unwrap();
+        save_pages(
+            &pdfium,
+            &specs,
+            &encrypted_out,
+            Some("secret123"),
+            &cancel,
+            None,
+        )
+        .unwrap();
 
         // 3. パスワード無しで開くと PasswordRequired
-        match load_thumbnails(&pdfium, &encrypted_out, None, &cancel).unwrap() {
+        match load_thumbnails(&pdfium, &encrypted_out, None, &cancel, None).unwrap() {
             ThumbnailLoadOutcome::PasswordRequired => {}
             _ => panic!("expected PasswordRequired"),
         }
 
         // 誤パスワードでも PasswordRequired
-        match load_thumbnails(&pdfium, &encrypted_out, Some("wrong"), &cancel).unwrap() {
+        match load_thumbnails(&pdfium, &encrypted_out, Some("wrong"), &cancel, None).unwrap() {
             ThumbnailLoadOutcome::PasswordRequired => {}
             _ => panic!("expected wrong PasswordRequired"),
         }
 
         // 正しいパスワードで開けて2ページあり、1ページ目が90度回転していること
-        match load_thumbnails(&pdfium, &encrypted_out, Some("secret123"), &cancel).unwrap() {
+        match load_thumbnails(&pdfium, &encrypted_out, Some("secret123"), &cancel, None).unwrap() {
             ThumbnailLoadOutcome::Success(thumbs) => {
                 assert_eq!(thumbs.len(), 2);
                 assert!(thumbs[0].width > thumbs[0].height); // 90度回転で横長
@@ -712,8 +846,8 @@ mod tests {
                 source_password: Some("secret123".to_string()),
             },
         ];
-        save_pages(&pdfium, &dec_specs, &decrypted_out, None, &cancel).unwrap();
-        match load_thumbnails(&pdfium, &decrypted_out, None, &cancel).unwrap() {
+        save_pages(&pdfium, &dec_specs, &decrypted_out, None, &cancel, None).unwrap();
+        match load_thumbnails(&pdfium, &decrypted_out, None, &cancel, None).unwrap() {
             ThumbnailLoadOutcome::Success(thumbs) => assert_eq!(thumbs.len(), 2),
             _ => panic!("expected open without password"),
         }
@@ -727,14 +861,21 @@ mod tests {
         assert!(text_str.contains("Hello Page Two"));
         assert!(text_str.contains("Hello Page One"));
 
-        // 6. 画像抽出
+        // 6. 画像抽出 & 同名上書き回避
         let img_dir = dir.join("images");
-        let img_count = extract_images(&pdfium, &dec_specs, &img_dir, &cancel).unwrap();
+        let img_count = extract_images(&pdfium, &dec_specs, &img_dir, &cancel, None).unwrap();
         assert_eq!(img_count, 1);
         assert!(img_dir.join("p2-1.png").exists());
 
+        // 同フォルダへ再抽出しても既存ファイルを上書きせず (2) 連番になること
+        fs::write(img_dir.join("p2-1.png"), b"ORIGINAL_MARKER").unwrap();
+        let img_count2 = extract_images(&pdfium, &dec_specs, &img_dir, &cancel, None).unwrap();
+        assert_eq!(img_count2, 1);
+        assert_eq!(fs::read(img_dir.join("p2-1.png")).unwrap(), b"ORIGINAL_MARKER");
+        assert!(img_dir.join("p2-1 (2).png").exists());
+
         // PNGとして正しく読めることも確認
-        let _: ImageBuffer<Rgba<u8>, _> = image::open(img_dir.join("p2-1.png"))
+        let _: ImageBuffer<Rgba<u8>, _> = image::open(img_dir.join("p2-1 (2).png"))
             .unwrap()
             .to_rgba8();
 
@@ -744,6 +885,62 @@ mod tests {
         assert!((1150..=1200).contains(&long_side), "long_side={long_side}");
         assert_eq!(hd.bgra.len(), (hd.width * hd.height * 4) as usize);
         assert!(hd.to_render_image(90).is_some());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_source_and_resync_prevents_double_rotation() {
+        use crate::model::{EditablePage, resync_pages_after_overwrite};
+
+        let _lock = TEST_MUTEX.lock().unwrap();
+        let pdfium = init_pdfium().expect("pdfium init failed");
+        let cancel = AtomicBool::new(false);
+
+        let dir = std::env::temp_dir().join(format!(
+            "pdf_syokunin4_overwrite_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let p1 = dir.join("doc1.pdf");
+        create_sample_pdf_with_text_and_image(&p1, "Rotate Once Only", false);
+
+        // 初期サムネイル読込（縦長: 595x842）
+        let thumbs = match load_thumbnails(&pdfium, &p1, None, &cancel, None).unwrap() {
+            ThumbnailLoadOutcome::Success(t) => t,
+            _ => panic!("expected success"),
+        };
+        assert!(thumbs[0].height > thumbs[0].width);
+
+        // 90度回転して同一ソースへ上書き保存
+        let mut pages = vec![EditablePage::new(1, p1.clone(), 0, None, thumbs[0].clone())];
+        pages[0].rotation = 90;
+        let specs1: Vec<PageSpec> = pages.iter().map(EditablePage::to_spec).collect();
+        save_pages(&pdfium, &specs1, &p1, None, &cancel, None).unwrap();
+
+        // 上書き後に再同期
+        resync_pages_after_overwrite(&mut pages, &p1, None);
+        assert_eq!(pages[0].rotation, 0);
+        assert_eq!(pages[0].original_index, 0);
+        assert!(pages[0].raw_thumbnail.width > pages[0].raw_thumbnail.height);
+
+        // 再保存しても二重回転（180度＝縦長）にならず横長のまま維持されること
+        let specs2: Vec<PageSpec> = pages.iter().map(EditablePage::to_spec).collect();
+        save_pages(&pdfium, &specs2, &p1, None, &cancel, None).unwrap();
+
+        let reloaded = match load_thumbnails(&pdfium, &p1, None, &cancel, None).unwrap() {
+            ThumbnailLoadOutcome::Success(t) => t,
+            _ => panic!("expected reloaded success"),
+        };
+        assert_eq!(reloaded.len(), 1);
+        assert!(
+            reloaded[0].width > reloaded[0].height,
+            "expected landscape (90 deg), got {}x{}",
+            reloaded[0].width,
+            reloaded[0].height
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

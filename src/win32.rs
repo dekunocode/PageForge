@@ -1,6 +1,8 @@
 use std::ffi::c_void;
 use std::num::NonZeroIsize;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -232,4 +234,23 @@ pub fn confirm_dialog_async(
         return rx;
     }
     rx
+}
+
+/// 出力ファイルまたは出力フォルダをバックグラウンドスレッドから Windows エクスプローラーで開く。
+pub fn open_in_explorer_async(path: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("win32-explorer-open".into())
+        .spawn(move || {
+            if path.is_dir() {
+                let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
+            } else if path.exists() {
+                let _ = std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{}\"", path.display()))
+                    .spawn();
+            } else if let Some(parent) = path.parent()
+                && parent.is_dir()
+            {
+                let _ = std::process::Command::new("explorer.exe").arg(parent).spawn();
+            }
+        });
 }

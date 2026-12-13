@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageRangeError {
     InvalidPageCount,
@@ -13,11 +12,11 @@ pub enum PageRangeError {
 impl fmt::Display for PageRangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidPageCount => write!(f, "ページ数が不正です。"),
-            Self::Empty => write!(f, "抽出するページを指定してください。"),
-            Self::InvalidSyntax(part) => write!(f, "ページ範囲「{part}」を解釈できません。"),
+            Self::InvalidPageCount => write!(f, "invalid page count"),
+            Self::Empty => write!(f, "empty page range"),
+            Self::InvalidSyntax(part) => write!(f, "invalid page range syntax: {part}"),
             Self::OutOfRange { page_count } => {
-                write!(f, "ページ範囲は1～{page_count}で指定してください。")
+                write!(f, "page range out of bounds (1..={page_count})")
             }
         }
     }
@@ -26,7 +25,6 @@ impl fmt::Display for PageRangeError {
 impl std::error::Error for PageRangeError {}
 
 /// "1,3-5" のような 1 始まりの範囲表記を 0 始まりのソート済みインデックス列へ変換する。
-#[allow(dead_code)]
 pub fn parse_page_range(text: &str, page_count: usize) -> Result<Vec<usize>, PageRangeError> {
     if page_count == 0 {
         return Err(PageRangeError::InvalidPageCount);

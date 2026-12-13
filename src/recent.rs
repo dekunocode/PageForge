@@ -6,10 +6,23 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
-use crate::model::RecentPdfItem;
+use crate::model::{RecentPdfItem, SourceFileItem};
 use crate::safe_io;
+use crate::ui::theme::ThemeMode;
 
-const MAX_RECENT_ITEMS: usize = 5;
+const MAX_RECENT_ITEMS: usize = 10;
+pub const MIN_WINDOW_WIDTH: f32 = 820.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 540.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StoredWindowBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AppSettings {
@@ -17,6 +30,25 @@ struct AppSettings {
     recent_files: Vec<StoredRecentItem>,
     #[serde(default)]
     language: Option<Language>,
+    #[serde(default)]
+    window_bounds: Option<StoredWindowBounds>,
+    #[serde(default)]
+    page_zoom: Option<f32>,
+    #[serde(default)]
+    last_directory: Option<String>,
+    #[serde(default)]
+    theme: Option<ThemeMode>,
+}
+
+impl AppSettings {
+    fn is_empty(&self) -> bool {
+        self.recent_files.is_empty()
+            && self.language.is_none()
+            && self.window_bounds.is_none()
+            && self.page_zoom.is_none()
+            && self.last_directory.is_none()
+            && self.theme.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +93,75 @@ impl RecentFilesStore {
     pub fn save_language(&self, lang: Language) {
         let mut settings = self.load_settings();
         settings.language = Some(lang);
+        self.save(&settings);
+    }
+
+    pub fn load_window_bounds(&self) -> Option<StoredWindowBounds> {
+        self.load_settings().window_bounds
+    }
+
+    pub fn save_window_bounds(&self, bounds: StoredWindowBounds) {
+        if !bounds.x.is_finite()
+            || !bounds.y.is_finite()
+            || !bounds.width.is_finite()
+            || !bounds.height.is_finite()
+            || bounds.width < MIN_WINDOW_WIDTH
+            || bounds.height < MIN_WINDOW_HEIGHT
+        {
+            return;
+        }
+        let mut settings = self.load_settings();
+        settings.window_bounds = Some(bounds);
+        self.save(&settings);
+    }
+
+    pub fn load_page_zoom(&self) -> f32 {
+        self.load_settings()
+            .page_zoom
+            .filter(|z| z.is_finite())
+            .map(|z| z.clamp(0.6, 2.0))
+            .unwrap_or(1.0)
+    }
+
+    pub fn save_page_zoom(&self, zoom: f32) {
+        if !zoom.is_finite() {
+            return;
+        }
+        let mut settings = self.load_settings();
+        settings.page_zoom = Some(zoom.clamp(0.6, 2.0));
+        self.save(&settings);
+    }
+
+    pub fn load_last_directory(&self) -> Option<PathBuf> {
+        let dir = self.load_settings().last_directory?;
+        let path = PathBuf::from(dir);
+        path.is_dir().then_some(path)
+    }
+
+    pub fn save_last_directory(&self, path: &Path) {
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else if let Some(parent) = path.parent() {
+            parent.to_path_buf()
+        } else {
+            return;
+        };
+        if !dir.is_dir() {
+            return;
+        }
+        let normalized = strip_verbatim_prefix(&fs::canonicalize(&dir).unwrap_or(dir));
+        let mut settings = self.load_settings();
+        settings.last_directory = Some(normalized.to_string_lossy().into_owned());
+        self.save(&settings);
+    }
+
+    pub fn load_theme_mode(&self) -> ThemeMode {
+        self.load_settings().theme.unwrap_or_default()
+    }
+
+    pub fn save_theme_mode(&self, mode: ThemeMode) {
+        let mut settings = self.load_settings();
+        settings.theme = Some(mode);
         self.save(&settings);
     }
 
@@ -147,7 +248,7 @@ impl RecentFilesStore {
             .filter(|item| item.full_path.to_lowercase() != target_key)
             .collect();
 
-        if settings.recent_files.is_empty() && settings.language.is_none() {
+        if settings.is_empty() {
             let _ = fs::remove_file(&self.settings_path);
         } else {
             self.save(&settings);
@@ -156,10 +257,10 @@ impl RecentFilesStore {
 
     pub fn clear(&self) {
         let mut settings = self.load_settings();
-        if settings.language.is_none() {
+        settings.recent_files.clear();
+        if settings.is_empty() {
             let _ = fs::remove_file(&self.settings_path);
         } else {
-            settings.recent_files.clear();
             self.save(&settings);
         }
     }
@@ -180,6 +281,119 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     } else {
         path.to_path_buf()
     }
+}
+
+/// パス比較用の正規化キーを生成する（Windows の大文字小文字、区切り文字、`\\?\` 接頭辞を吸収）。
+pub fn normalize_path_key(path: &Path) -> String {
+    let resolved = if path.exists() {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else if path.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+
+    let stripped = strip_verbatim_prefix(&resolved);
+    let mut s = stripped.to_string_lossy().replace('/', "\\");
+
+    // UNC 先頭の \\ を保持しつつ、重複した区切り文字を畳む
+    let is_unc = s.starts_with(r"\\");
+    let body = if is_unc { &s[2..] } else { &s[..] };
+    let mut collapsed = String::with_capacity(s.len());
+    if is_unc {
+        collapsed.push_str(r"\\");
+    }
+    let mut prev_sep = false;
+    for ch in body.chars() {
+        if ch == '\\' {
+            if !prev_sep {
+                collapsed.push(ch);
+            }
+            prev_sep = true;
+        } else {
+            collapsed.push(ch);
+            prev_sep = false;
+        }
+    }
+    s = collapsed;
+
+    // ドライブルート（例: C:\）以外の末尾セパレータを除去
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    s.to_lowercase()
+}
+
+pub fn is_path_in_sources(output_path: &Path, sources: &[SourceFileItem]) -> bool {
+    let target = normalize_path_key(output_path);
+    sources
+        .iter()
+        .any(|src| normalize_path_key(&src.full_path) == target)
+}
+
+/// 保存済みウィンドウ矩形を接続中ディスプレイ一覧 `(x, y, width, height)` に対して安全にクランプする。
+/// いずれのディスプレイとも十分に重ならない場合や不正値の場合は `None` を返し、中央配置フォールバックさせる。
+pub fn resolve_window_bounds(
+    stored: Option<StoredWindowBounds>,
+    displays: &[(f32, f32, f32, f32)],
+) -> Option<StoredWindowBounds> {
+    let s = stored?;
+    if !s.x.is_finite()
+        || !s.y.is_finite()
+        || !s.width.is_finite()
+        || !s.height.is_finite()
+        || s.width < MIN_WINDOW_WIDTH
+        || s.height < MIN_WINDOW_HEIGHT
+        || displays.is_empty()
+    {
+        return None;
+    }
+
+    // 最も重なり面積が大きいディスプレイを選ぶ
+    let mut best_display: Option<(f32, f32, f32, f32)> = None;
+    let mut best_area = 0.0f32;
+    for &(dx, dy, dw, dh) in displays {
+        if dw <= 0.0 || dh <= 0.0 {
+            continue;
+        }
+        let ix1 = s.x.max(dx);
+        let iy1 = s.y.max(dy);
+        let ix2 = (s.x + s.width).min(dx + dw);
+        let iy2 = (s.y + s.height).min(dy + dh);
+        let ow = (ix2 - ix1).max(0.0);
+        let oh = (iy2 - iy1).max(0.0);
+        let area = ow * oh;
+        if ow >= 120.0 && oh >= 80.0 && area > best_area {
+            best_area = area;
+            best_display = Some((dx, dy, dw, dh));
+        }
+    }
+
+    let (dx, dy, dw, dh) = best_display?;
+    let max_w = dw.max(MIN_WINDOW_WIDTH);
+    let max_h = dh.max(MIN_WINDOW_HEIGHT);
+    let width = s.width.clamp(MIN_WINDOW_WIDTH, max_w);
+    let height = s.height.clamp(MIN_WINDOW_HEIGHT, max_h);
+    let max_x = (dx + dw - width).max(dx);
+    let max_y = (dy + dh - height).max(dy);
+    let mut x = s.x.clamp(dx, max_x);
+    let mut y = s.y.clamp(dy, max_y);
+
+    // gpui-windows-dev 注意点: 原点 (0, 0) は既定大型ウィンドウへフォールバックする場合があるため回避
+    if !s.maximized && x.abs() < 1.0 && y.abs() < 1.0 {
+        x = (dx + 24.0).min(max_x);
+        y = (dy + 24.0).min(max_y);
+    }
+
+    Some(StoredWindowBounds {
+        x,
+        y,
+        width,
+        height,
+        maximized: s.maximized,
+    })
 }
 
 #[cfg(test)]
@@ -242,5 +456,131 @@ mod tests {
         assert_eq!(store.load_language(), Language::En);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn path_normalization_matches_case_separators_and_verbatim() {
+        let a = normalize_path_key(Path::new(r"\\?\C:\Users\Test\Sample.PDF"));
+        let b = normalize_path_key(Path::new("c:/users/test/sample.pdf"));
+        let c = normalize_path_key(Path::new(r"C:\Users\Test\\Sample.pdf"));
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+
+        let sources = vec![SourceFileItem {
+            full_path: PathBuf::from(r"C:\Users\Test\Sample.PDF"),
+            file_name: "Sample.PDF".into(),
+            page_count: 2,
+            color_index: 0,
+            is_password_protected: false,
+        }];
+        assert!(is_path_in_sources(Path::new("c:/users/test/sample.pdf"), &sources));
+        assert!(is_path_in_sources(
+            Path::new(r"\\?\C:\Users\Test\sample.pdf"),
+            &sources
+        ));
+        assert!(!is_path_in_sources(
+            Path::new(r"C:\Users\Test\sample_edited.pdf"),
+            &sources
+        ));
+    }
+
+    #[test]
+    fn settings_backward_compat_and_new_fields_roundtrip() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pdf_syokunin_settings_compat_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let settings_file = temp_dir.join("settings.json");
+        // 旧形式（recent_files と language のみ）の読込確認
+        fs::write(&settings_file, r#"{"recent_files":[],"language":"en"}"#).unwrap();
+        let store = RecentFilesStore::with_path(settings_file);
+        assert_eq!(store.load_language(), Language::En);
+        assert_eq!(store.load_window_bounds(), None);
+        assert_eq!(store.load_page_zoom(), 1.0);
+        assert_eq!(store.load_last_directory(), None);
+        assert_eq!(store.load_theme_mode(), ThemeMode::Dark);
+
+        // 新規フィールド保存＆往復確認
+        let wb = StoredWindowBounds {
+            x: 120.0,
+            y: 80.0,
+            width: 1120.0,
+            height: 700.0,
+            maximized: false,
+        };
+        store.save_window_bounds(wb);
+        store.save_page_zoom(1.3);
+        store.save_last_directory(&temp_dir);
+        store.save_theme_mode(ThemeMode::Light);
+
+        assert_eq!(store.load_window_bounds(), Some(wb));
+        assert!((store.load_page_zoom() - 1.3).abs() < 0.001);
+        assert!(store.load_last_directory().is_some());
+        assert_eq!(store.load_theme_mode(), ThemeMode::Light);
+        assert_eq!(store.load_language(), Language::En);
+
+        // 履歴 10 件拡張確認
+        let mut dummy_files = Vec::new();
+        for i in 0..12 {
+            let f = temp_dir.join(format!("doc_{i:02}.pdf"));
+            fs::write(&f, b"%PDF-1.4").unwrap();
+            dummy_files.push(f);
+        }
+        store.add(&dummy_files);
+        assert_eq!(store.load().len(), 10);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn resolve_window_bounds_clamps_and_avoids_origin_zero() {
+        let displays = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+
+        // (0, 0) は GPUI フォールバック回避のためシフト
+        let origin_zero = StoredWindowBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 1080.0,
+            height: 680.0,
+            maximized: false,
+        };
+        let resolved = resolve_window_bounds(Some(origin_zero), &displays).unwrap();
+        assert!(resolved.x >= 24.0 && resolved.y >= 24.0);
+
+        // 画面外（切断済みモニタ等）は None -> 中央フォールバック
+        let offscreen = StoredWindowBounds {
+            x: 5000.0,
+            y: 2000.0,
+            width: 1080.0,
+            height: 680.0,
+            maximized: false,
+        };
+        assert_eq!(resolve_window_bounds(Some(offscreen), &displays), None);
+
+        // 最小サイズ未満は無効扱い
+        let too_small = StoredWindowBounds {
+            x: 100.0,
+            y: 100.0,
+            width: 400.0,
+            height: 300.0,
+            maximized: false,
+        };
+        assert_eq!(resolve_window_bounds(Some(too_small), &displays), None);
+
+        // サブモニタ上の正常矩形は維持
+        let on_second = StoredWindowBounds {
+            x: 2100.0,
+            y: 100.0,
+            width: 1200.0,
+            height: 760.0,
+            maximized: true,
+        };
+        assert_eq!(
+            resolve_window_bounds(Some(on_second), &displays),
+            Some(on_second)
+        );
     }
 }

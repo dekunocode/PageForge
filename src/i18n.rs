@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use gpui::{Font, FontFallbacks, FontFeatures, FontStyle, FontWeight};
 use serde::{Deserialize, Serialize};
 
+use crate::page_range::PageRangeError;
 use crate::pdf::error::WorkerError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -59,6 +60,28 @@ struct LocaleStrings {
     tip_redo: String,
     tip_save_as: String,
     tip_language: String,
+    tip_theme_to_light: String,
+    tip_theme_to_dark: String,
+    tip_shortcuts: String,
+    tip_recent_menu: String,
+    tip_collapse_sources: String,
+    tip_expand_sources: String,
+    btn_recent_add: String,
+    btn_undo_toast: String,
+    rel_just_now: String,
+    rel_mins_ago: String,
+    rel_hours_ago: String,
+    rel_days_ago: String,
+    shortcuts_modal_title: String,
+    shortcuts_group_workspace: String,
+    shortcuts_group_editing: String,
+    shortcuts_group_preview: String,
+    sc_open_preview: String,
+    sc_nav_grid: String,
+    sc_boundary: String,
+    sc_preview_nav: String,
+    sc_zoom: String,
+    sc_shortcuts_help: String,
     home_heading: String,
     home_subheading: String,
     home_drop_title: String,
@@ -71,11 +94,20 @@ struct LocaleStrings {
     page_count_one: String,
     page_count_other: String,
     tip_remove_source: String,
+    tip_source_click: String,
     add_pdf_btn: String,
     select_all: String,
     clear_selection: String,
+    btn_select_range: String,
     tip_select_all: String,
     tip_clear_selection: String,
+    tip_select_range: String,
+    range_popover_title: String,
+    placeholder_page_range: String,
+    btn_apply: String,
+    btn_select_odd: String,
+    btn_select_even: String,
+    btn_invert_selection: String,
     zoom_hint: String,
     tip_zoom_out: String,
     tip_zoom_reset: String,
@@ -87,16 +119,29 @@ struct LocaleStrings {
     card_pos_label: String,
     card_orig_label: String,
     drag_preview_label: String,
+    drag_preview_multi_one: String,
+    drag_preview_multi_other: String,
+    drop_overlay_open_title: String,
+    drop_overlay_add_title: String,
+    drop_overlay_sub: String,
+    empty_workspace_title: String,
+    empty_workspace_desc: String,
+    btn_back_home: String,
+    tip_select_pages_first: String,
     section_page_ops: String,
     btn_rotate_left: String,
     btn_rotate_right: String,
     btn_move_prev: String,
     btn_move_next: String,
+    btn_duplicate_pages: String,
+    btn_reverse_pages: String,
     btn_delete_pages: String,
     tip_rotate_left: String,
     tip_rotate_right: String,
     tip_move_prev: String,
     tip_move_next: String,
+    tip_duplicate_pages: String,
+    tip_reverse_pages: String,
     tip_delete_pages: String,
     section_export_extract: String,
     btn_export_selected: String,
@@ -108,6 +153,12 @@ struct LocaleStrings {
     extract_scope_hint: String,
     encryption_header: String,
     encryption_checkbox: String,
+    enc_badge_on: String,
+    enc_status_enter: String,
+    enc_status_confirm: String,
+    enc_status_ready: String,
+    tip_show_password: String,
+    tip_hide_password: String,
     placeholder_output_password: String,
     placeholder_confirm_password: String,
     placeholder_prompt_password: String,
@@ -127,8 +178,16 @@ struct LocaleStrings {
     password_modal_prompt: String,
     password_modal_retry: String,
     btn_cancel: String,
+    btn_cancel_all: String,
+    btn_skip_file: String,
     btn_open_action: String,
     btn_close: String,
+    btn_open_folder: String,
+    text_modal_title: String,
+    text_modal_stats: String,
+    text_page_heading: String,
+    btn_copy_clipboard: String,
+    btn_save_text_file: String,
     preview_title: String,
     preview_loading_hd: String,
     preview_fit: String,
@@ -136,11 +195,14 @@ struct LocaleStrings {
     preview_tip_prev: String,
     preview_tip_next: String,
     preview_tip_close: String,
+    preview_tip_select: String,
+    preview_tip_delete: String,
     preview_shortcuts_hint: String,
     dlg_error_title: String,
     dlg_confirm_title: String,
     dlg_confirm_exit: String,
     dlg_confirm_discard: String,
+    dlg_confirm_overwrite_source: String,
     dlg_select_pdfs_title: String,
     dlg_save_pdf_title: String,
     dlg_save_text_title: String,
@@ -152,6 +214,7 @@ struct LocaleStrings {
     warn_select_move: String,
     warn_select_delete: String,
     warn_select_export: String,
+    warn_export_overwrite_source: String,
     warn_enter_password: String,
     warn_password_mismatch: String,
     busy_loading_pdfs: String,
@@ -161,12 +224,24 @@ struct LocaleStrings {
     busy_exporting_selected: String,
     busy_extracting_text: String,
     busy_extracting_images: String,
+    busy_progress_pages: String,
+    busy_step_encrypting: String,
+    busy_cancelling: String,
     toast_loaded_files_one: String,
     toast_loaded_files_other: String,
+    toast_loaded_with_skips_one: String,
+    toast_loaded_with_skips_other: String,
+    toast_skipped_duplicate_only: String,
+    toast_skipped_non_pdf_only: String,
+    toast_skipped_mixed: String,
     toast_saved_edited: String,
     toast_saved_decrypted: String,
     toast_exported_selected: String,
     toast_extracted_text: String,
+    toast_copied_text: String,
+    toast_duplicated_pages_one: String,
+    toast_duplicated_pages_other: String,
+    toast_reversed_pages: String,
     toast_extracted_images_one: String,
     toast_extracted_images_other: String,
     toast_cancelled: String,
@@ -174,6 +249,9 @@ struct LocaleStrings {
     toast_cleared_recent: String,
     toast_rotated_left: String,
     toast_rotated_right: String,
+    toast_preview_rotated_left: String,
+    toast_preview_rotated_right: String,
+    toast_preview_deleted_page: String,
     toast_moved_pages: String,
     toast_deleted_pages: String,
     toast_removed_source: String,
@@ -220,6 +298,10 @@ struct LocaleStrings {
     err_pdfium_init: String,
     err_safe_io_parent_dir: String,
     err_safe_io_temp_missing: String,
+    err_range_invalid_count: String,
+    err_range_empty: String,
+    err_range_invalid_syntax: String,
+    err_range_out_of_range: String,
 }
 
 const RAW_JA: &str = include_str!("../locales/ja.json");
@@ -466,6 +548,100 @@ impl Language {
         &self.strings().tip_language
     }
 
+    pub fn tip_theme_to_light(self) -> &'static str {
+        &self.strings().tip_theme_to_light
+    }
+
+    pub fn tip_theme_to_dark(self) -> &'static str {
+        &self.strings().tip_theme_to_dark
+    }
+
+    pub fn tip_shortcuts(self) -> &'static str {
+        &self.strings().tip_shortcuts
+    }
+
+    pub fn tip_recent_menu(self) -> &'static str {
+        &self.strings().tip_recent_menu
+    }
+
+    pub fn tip_collapse_sources(self) -> &'static str {
+        &self.strings().tip_collapse_sources
+    }
+
+    pub fn tip_expand_sources(self) -> &'static str {
+        &self.strings().tip_expand_sources
+    }
+
+    pub fn btn_recent_add(self) -> &'static str {
+        &self.strings().btn_recent_add
+    }
+
+    pub fn btn_undo_toast(self) -> &'static str {
+        &self.strings().btn_undo_toast
+    }
+
+    pub fn format_relative_time(self, timestamp: chrono::DateTime<chrono::Utc>) -> String {
+        let now = chrono::Utc::now();
+        let secs = now.signed_duration_since(timestamp).num_seconds().max(0);
+        if secs < 60 {
+            self.strings().rel_just_now.clone()
+        } else if secs < 3600 {
+            self.strings()
+                .rel_mins_ago
+                .replace("{n}", &(secs / 60).to_string())
+        } else if secs < 86_400 {
+            self.strings()
+                .rel_hours_ago
+                .replace("{n}", &(secs / 3600).to_string())
+        } else if secs < 86_400 * 14 {
+            self.strings()
+                .rel_days_ago
+                .replace("{n}", &(secs / 86_400).to_string())
+        } else {
+            timestamp.format("%Y/%m/%d").to_string()
+        }
+    }
+
+    pub fn shortcuts_modal_title(self) -> &'static str {
+        &self.strings().shortcuts_modal_title
+    }
+
+    pub fn shortcuts_group_workspace(self) -> &'static str {
+        &self.strings().shortcuts_group_workspace
+    }
+
+    pub fn shortcuts_group_editing(self) -> &'static str {
+        &self.strings().shortcuts_group_editing
+    }
+
+    pub fn shortcuts_group_preview(self) -> &'static str {
+        &self.strings().shortcuts_group_preview
+    }
+
+    pub fn sc_open_preview(self) -> &'static str {
+        &self.strings().sc_open_preview
+    }
+
+    pub fn sc_nav_grid(self) -> &'static str {
+        &self.strings().sc_nav_grid
+    }
+
+    pub fn sc_boundary(self) -> &'static str {
+        &self.strings().sc_boundary
+    }
+
+    pub fn sc_preview_nav(self) -> &'static str {
+        &self.strings().sc_preview_nav
+    }
+
+    pub fn sc_zoom(self) -> &'static str {
+        &self.strings().sc_zoom
+    }
+
+    pub fn sc_shortcuts_help(self) -> &'static str {
+        &self.strings().sc_shortcuts_help
+    }
+
     pub fn home_heading(self) -> &'static str {
         &self.strings().home_heading
     }
@@ -515,6 +691,10 @@ impl Language {
         &self.strings().tip_remove_source
     }
 
+    pub fn tip_source_click(self) -> &'static str {
+        &self.strings().tip_source_click
+    }
+
     pub fn add_pdf_btn(self) -> &'static str {
         &self.strings().add_pdf_btn
     }
@@ -527,12 +707,44 @@ impl Language {
         &self.strings().clear_selection
     }
 
+    pub fn btn_select_range(self) -> &'static str {
+        &self.strings().btn_select_range
+    }
+
     pub fn tip_select_all(self) -> &'static str {
         &self.strings().tip_select_all
     }
 
     pub fn tip_clear_selection(self) -> &'static str {
         &self.strings().tip_clear_selection
+    }
+
+    pub fn tip_select_range(self) -> &'static str {
+        &self.strings().tip_select_range
+    }
+
+    pub fn range_popover_title(self) -> &'static str {
+        &self.strings().range_popover_title
+    }
+
+    pub fn placeholder_page_range(self) -> &'static str {
+        &self.strings().placeholder_page_range
+    }
+
+    pub fn btn_apply(self) -> &'static str {
+        &self.strings().btn_apply
+    }
+
+    pub fn btn_select_odd(self) -> &'static str {
+        &self.strings().btn_select_odd
+    }
+
+    pub fn btn_select_even(self) -> &'static str {
+        &self.strings().btn_select_even
+    }
+
+    pub fn btn_invert_selection(self) -> &'static str {
+        &self.strings().btn_invert_selection
     }
 
     pub fn zoom_hint(self) -> &'static str {
@@ -587,6 +799,43 @@ impl Language {
             .replace("{n}", &n.to_string())
     }
 
+    pub fn drag_preview_multi_label(self, count: usize) -> String {
+        let template = if count == 1 {
+            &self.strings().drag_preview_multi_one
+        } else {
+            &self.strings().drag_preview_multi_other
+        };
+        template.replace("{count}", &count.to_string())
+    }
+
+    pub fn drop_overlay_open_title(self) -> &'static str {
+        &self.strings().drop_overlay_open_title
+    }
+
+    pub fn drop_overlay_add_title(self) -> &'static str {
+        &self.strings().drop_overlay_add_title
+    }
+
+    pub fn drop_overlay_sub(self) -> &'static str {
+        &self.strings().drop_overlay_sub
+    }
+
+    pub fn empty_workspace_title(self) -> &'static str {
+        &self.strings().empty_workspace_title
+    }
+
+    pub fn empty_workspace_desc(self) -> &'static str {
+        &self.strings().empty_workspace_desc
+    }
+
+    pub fn btn_back_home(self) -> &'static str {
+        &self.strings().btn_back_home
+    }
+
+    pub fn tip_select_pages_first(self) -> &'static str {
+        &self.strings().tip_select_pages_first
+    }
+
     pub fn section_page_ops(self) -> &'static str {
         &self.strings().section_page_ops
     }
@@ -607,6 +856,14 @@ impl Language {
         &self.strings().btn_move_next
     }
 
+    pub fn btn_duplicate_pages(self) -> &'static str {
+        &self.strings().btn_duplicate_pages
+    }
+
+    pub fn btn_reverse_pages(self) -> &'static str {
+        &self.strings().btn_reverse_pages
+    }
+
     pub fn btn_delete_pages(self) -> &'static str {
         &self.strings().btn_delete_pages
     }
@@ -625,6 +882,14 @@ impl Language {
 
     pub fn tip_move_next(self) -> &'static str {
         &self.strings().tip_move_next
+    }
+
+    pub fn tip_duplicate_pages(self) -> &'static str {
+        &self.strings().tip_duplicate_pages
+    }
+
+    pub fn tip_reverse_pages(self) -> &'static str {
+        &self.strings().tip_reverse_pages
     }
 
     pub fn tip_delete_pages(self) -> &'static str {
@@ -669,6 +934,30 @@ impl Language {
 
     pub fn encryption_checkbox(self) -> &'static str {
         &self.strings().encryption_checkbox
+    }
+
+    pub fn enc_badge_on(self) -> &'static str {
+        &self.strings().enc_badge_on
+    }
+
+    pub fn enc_status_enter(self) -> &'static str {
+        &self.strings().enc_status_enter
+    }
+
+    pub fn enc_status_confirm(self) -> &'static str {
+        &self.strings().enc_status_confirm
+    }
+
+    pub fn enc_status_ready(self) -> &'static str {
+        &self.strings().enc_status_ready
+    }
+
+    pub fn tip_show_password(self) -> &'static str {
+        &self.strings().tip_show_password
+    }
+
+    pub fn tip_hide_password(self) -> &'static str {
+        &self.strings().tip_hide_password
     }
 
     pub fn placeholder_output_password(self) -> &'static str {
@@ -753,12 +1042,52 @@ impl Language {
         &self.strings().btn_cancel
     }
 
+    pub fn btn_cancel_all(self) -> &'static str {
+        &self.strings().btn_cancel_all
+    }
+
+    pub fn btn_skip_file(self) -> &'static str {
+        &self.strings().btn_skip_file
+    }
+
     pub fn btn_open_action(self) -> &'static str {
         &self.strings().btn_open_action
     }
 
     pub fn btn_close(self) -> &'static str {
         &self.strings().btn_close
+    }
+
+    pub fn btn_open_folder(self) -> &'static str {
+        &self.strings().btn_open_folder
+    }
+
+    pub fn text_modal_title(self) -> &'static str {
+        &self.strings().text_modal_title
+    }
+
+    pub fn text_modal_stats(self, pages: usize, chars: usize) -> String {
+        let pages_str = self.page_count_label(pages);
+        self.strings()
+            .text_modal_stats
+            .replace("{pages}", &pages_str)
+            .replace("{chars}", &chars.to_string())
+    }
+
+    pub fn text_page_heading(self, pos: usize, orig: usize, file: &str) -> String {
+        self.strings()
+            .text_page_heading
+            .replace("{pos}", &pos.to_string())
+            .replace("{orig}", &orig.to_string())
+            .replace("{file}", file)
+    }
+
+    pub fn btn_copy_clipboard(self) -> &'static str {
+        &self.strings().btn_copy_clipboard
+    }
+
+    pub fn btn_save_text_file(self) -> &'static str {
+        &self.strings().btn_save_text_file
     }
 
     pub fn preview_title(self, pos: usize, total: usize, orig: usize) -> String {
@@ -793,6 +1122,14 @@ impl Language {
         &self.strings().preview_tip_close
     }
 
+    pub fn preview_tip_select(self) -> &'static str {
+        &self.strings().preview_tip_select
+    }
+
+    pub fn preview_tip_delete(self) -> &'static str {
+        &self.strings().preview_tip_delete
+    }
+
     pub fn preview_shortcuts_hint(self) -> &'static str {
         &self.strings().preview_shortcuts_hint
     }
@@ -811,6 +1148,10 @@ impl Language {
 
     pub fn dlg_confirm_discard(self) -> &'static str {
         &self.strings().dlg_confirm_discard
+    }
+
+    pub fn dlg_confirm_overwrite_source(self) -> &'static str {
+        &self.strings().dlg_confirm_overwrite_source
     }
 
     pub fn dlg_select_pdfs_title(self) -> &'static str {
@@ -857,6 +1198,10 @@ impl Language {
         &self.strings().warn_select_export
     }
 
+    pub fn warn_export_overwrite_source(self) -> &'static str {
+        &self.strings().warn_export_overwrite_source
+    }
+
     pub fn warn_enter_password(self) -> &'static str {
         &self.strings().warn_enter_password
     }
@@ -895,6 +1240,21 @@ impl Language {
         &self.strings().busy_extracting_images
     }
 
+    pub fn busy_progress_pages(self, current: usize, total: usize) -> String {
+        self.strings()
+            .busy_progress_pages
+            .replace("{current}", &current.to_string())
+            .replace("{total}", &total.to_string())
+    }
+
+    pub fn busy_step_encrypting(self) -> &'static str {
+        &self.strings().busy_step_encrypting
+    }
+
+    pub fn busy_cancelling(self) -> &'static str {
+        &self.strings().busy_cancelling
+    }
+
     pub fn toast_loaded_files(self, count: usize) -> String {
         let template = if count == 1 {
             &self.strings().toast_loaded_files_one
@@ -902,6 +1262,32 @@ impl Language {
             &self.strings().toast_loaded_files_other
         };
         template.replace("{count}", &count.to_string())
+    }
+
+    pub fn toast_loaded_with_skips(self, count: usize, skipped: usize) -> String {
+        let template = if count == 1 {
+            &self.strings().toast_loaded_with_skips_one
+        } else {
+            &self.strings().toast_loaded_with_skips_other
+        };
+        template
+            .replace("{count}", &count.to_string())
+            .replace("{skipped}", &skipped.to_string())
+    }
+
+    pub fn toast_skipped_duplicate_only(self) -> &'static str {
+        &self.strings().toast_skipped_duplicate_only
+    }
+
+    pub fn toast_skipped_non_pdf_only(self) -> &'static str {
+        &self.strings().toast_skipped_non_pdf_only
+    }
+
+    pub fn toast_skipped_mixed(self, non_pdf: usize, dup: usize) -> String {
+        self.strings()
+            .toast_skipped_mixed
+            .replace("{non_pdf}", &non_pdf.to_string())
+            .replace("{dup}", &dup.to_string())
     }
 
     pub fn toast_saved_edited(self) -> &'static str {
@@ -918,6 +1304,23 @@ impl Language {
 
     pub fn toast_extracted_text(self) -> &'static str {
         &self.strings().toast_extracted_text
+    }
+
+    pub fn toast_copied_text(self) -> &'static str {
+        &self.strings().toast_copied_text
+    }
+
+    pub fn toast_duplicated_pages(self, count: usize) -> String {
+        let template = if count == 1 {
+            &self.strings().toast_duplicated_pages_one
+        } else {
+            &self.strings().toast_duplicated_pages_other
+        };
+        template.replace("{count}", &count.to_string())
+    }
+
+    pub fn toast_reversed_pages(self) -> &'static str {
+        &self.strings().toast_reversed_pages
     }
 
     pub fn toast_extracted_images(self, count: usize) -> String {
@@ -949,6 +1352,18 @@ impl Language {
 
     pub fn toast_rotated_right(self) -> &'static str {
         &self.strings().toast_rotated_right
+    }
+
+    pub fn toast_preview_rotated_left(self) -> &'static str {
+        &self.strings().toast_preview_rotated_left
+    }
+
+    pub fn toast_preview_rotated_right(self) -> &'static str {
+        &self.strings().toast_preview_rotated_right
+    }
+
+    pub fn toast_preview_deleted_page(self) -> &'static str {
+        &self.strings().toast_preview_deleted_page
     }
 
     pub fn toast_moved_pages(self) -> &'static str {
@@ -1073,6 +1488,20 @@ impl Language {
             WorkerError::PdfiumInit { detail } => s.err_pdfium_init.replace("{detail}", detail),
             WorkerError::SafeIoParentDir => s.err_safe_io_parent_dir.clone(),
             WorkerError::SafeIoTempMissing => s.err_safe_io_temp_missing.clone(),
+        }
+    }
+
+    pub fn format_page_range_error(self, error: &PageRangeError) -> String {
+        let s = self.strings();
+        match error {
+            PageRangeError::InvalidPageCount => s.err_range_invalid_count.clone(),
+            PageRangeError::Empty => s.err_range_empty.clone(),
+            PageRangeError::InvalidSyntax(part) => {
+                s.err_range_invalid_syntax.replace("{part}", part)
+            }
+            PageRangeError::OutOfRange { page_count } => s
+                .err_range_out_of_range
+                .replace("{page_count}", &page_count.to_string()),
         }
     }
 }
@@ -1302,6 +1731,16 @@ mod tests {
             Language::En.toast_extracted_images(2),
             "Saved 2 embedded images."
         );
+        assert_eq!(Language::En.drag_preview_multi_label(1), "Move 1 page");
+        assert_eq!(Language::En.drag_preview_multi_label(3), "Move 3 pages");
+        assert_eq!(
+            Language::En.toast_loaded_with_skips(1, 2),
+            "Loaded 1 PDF file (skipped 2)."
+        );
+        assert_eq!(
+            Language::En.toast_loaded_with_skips(2, 1),
+            "Loaded 2 PDF files (skipped 1)."
+        );
 
         assert_eq!(Language::Es.page_count_label(1), "1 página");
         assert_eq!(Language::Es.page_count_label(3), "3 páginas");
@@ -1329,6 +1768,61 @@ mod tests {
             Language::Es.toast_extracted_images(3),
             "Se guardaron 3 imágenes incrustadas."
         );
+        assert_eq!(Language::Es.drag_preview_multi_label(1), "Mover 1 página");
+        assert_eq!(Language::Es.drag_preview_multi_label(3), "Mover 3 páginas");
+        assert_eq!(
+            Language::Es.toast_loaded_with_skips(1, 2),
+            "Se cargó 1 archivo PDF (omitidos: 2)."
+        );
+        assert_eq!(
+            Language::Es.toast_loaded_with_skips(2, 1),
+            "Se cargaron 2 archivos PDF (omitidos: 1)."
+        );
+        assert_eq!(
+            Language::En.toast_duplicated_pages(1),
+            "Duplicated 1 page."
+        );
+        assert_eq!(
+            Language::En.toast_duplicated_pages(3),
+            "Duplicated 3 pages."
+        );
+        assert_eq!(
+            Language::Es.toast_duplicated_pages(1),
+            "Se duplicó 1 página."
+        );
+        assert_eq!(
+            Language::Es.toast_duplicated_pages(3),
+            "Se duplicaron 3 páginas."
+        );
+    }
+
+    #[test]
+    fn all_page_range_errors_render_cleanly_in_all_languages() {
+        let errors = [
+            PageRangeError::InvalidPageCount,
+            PageRangeError::Empty,
+            PageRangeError::InvalidSyntax("1-2-3".into()),
+            PageRangeError::OutOfRange { page_count: 10 },
+        ];
+        for &lang in Language::ALL {
+            for err in &errors {
+                let rendered = lang.format_page_range_error(err);
+                assert!(
+                    !rendered.trim().is_empty(),
+                    "empty page range error for {lang:?} / {err:?}"
+                );
+                assert!(
+                    !rendered.contains('{') && !rendered.contains('}'),
+                    "unreplaced placeholder in {lang:?} / {err:?}: {rendered}"
+                );
+                if matches!(lang, Language::En | Language::Es | Language::Th) {
+                    assert!(
+                        !contains_kana(&rendered),
+                        "kana leaked in {lang:?} / {err:?}: {rendered}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1350,6 +1844,20 @@ mod tests {
             ("preview_fit", 10),
             ("btn_cancel", 12),
             ("btn_close", 12),
+            ("btn_back_home", 18),
+            ("btn_select_range", 10),
+            ("btn_apply", 10),
+            ("btn_select_odd", 12),
+            ("btn_select_even", 12),
+            ("btn_invert_selection", 12),
+            ("btn_duplicate_pages", 12),
+            ("btn_reverse_pages", 12),
+            ("btn_skip_file", 12),
+            ("btn_cancel_all", 14),
+            ("btn_open_folder", 14),
+            ("enc_badge_on", 6),
+            ("btn_recent_add", 10),
+            ("btn_undo_toast", 18),
         ];
 
         for (_, name, raw) in raw_locale_files() {
