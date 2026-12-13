@@ -1,21 +1,31 @@
-四代目PDF職人 - Third-Party Notices
-=====================================
+# 四代目PDF職人 / Yondaime PDF Syokunin — Third-Party Notices
 
-This application embeds or links against the following open-source libraries:
+This application is distributed under the MIT License; see [LICENSE](LICENSE).
+The Windows dependency audit is reproducible with `pwsh -NoProfile -File scripts/check-licenses.ps1`.
+It uses Cargo metadata for the locked `x86_64-pc-windows-msvc` dependency graph. The audited graph contains 374 packages; none has a GPL, AGPL, SSPL, or WTFPL license expression or missing license metadata. The script prints the package count and unique license expressions for the current lockfile.
 
-- gpui / gpui_platform (Zed Industries) — Apache-2.0 / GPL-3.0 (gpui crate: Apache-2.0)
-- pdfium-render — MIT / Apache-2.0
-- PDFium (The PDFium Authors) — BSD-3-Clause and bundled third-party notices
-  https://pdfium.googlesource.com/pdfium/
-- lopdf — MIT
-- image — MIT / Apache-2.0
-- rfd — MIT
-- flate2 — MIT / Apache-2.0
-- serde / serde_json — MIT / Apache-2.0
-- chrono — MIT / Apache-2.0
-- sha2 — MIT / Apache-2.0
-- async-channel — Apache-2.0 / MIT
-- smallvec — MIT / Apache-2.0
-- unicode-segmentation — MIT / Apache-2.0
-- windows-rs — MIT / Apache-2.0
-- embed-resource — MIT
+## Main Rust dependencies (locked Windows build)
+
+| Crate | Version | License expression |
+|---|---:|---|
+| gpui | 0.3.0 | Apache-2.0 |
+| gpui_platform | 0.3.0 | Apache-2.0 |
+| pdfium-render | 0.9.7 | MIT OR Apache-2.0 |
+| lopdf | 0.48.0 | MIT |
+| rfd | 0.18.0 | MIT |
+| windows | 0.57.0, 0.61.3, 0.62.2 | MIT OR Apache-2.0 |
+| image | 0.25.9 | MIT OR Apache-2.0 |
+| flate2 | 1.1.9 | MIT OR Apache-2.0 |
+| embed-resource | 3.0.12 | MIT |
+
+The complete transitive dependency inventory is represented by `Cargo.lock`; run the audit script to print all unique expressions. Preserve the relevant upstream license texts and notices when redistributing dependencies.
+
+## Bundled PDFium DLL
+
+`native/pdfium.dll` is the Windows x64 PDFium binary used by the `pdfium-render` `pdfium_7543` feature. The binary is 5,802,496 bytes and has SHA-256 `15DF9DDDD81EDDC5A177946AA5E34CDA821EBC46A51440ECB607F91E99644895`.
+
+The configured PDFium release is distributed by [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), which packages Google's [PDFium](https://pdfium.googlesource.com/pdfium/) project. PDFium's source distribution includes BSD-3-Clause and third-party components under their respective licenses, including Apache-2.0 and other permissive licenses. The PDFium project requires the applicable copyright notices, license conditions, and disclaimers to accompany binary redistribution. Consult the upstream [PDFium license and third-party notices](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/LICENSE) for the complete notice set; this summary does not replace those texts. The exact originating archive/build revision for the checked-in DLL should be retained with release provenance.
+
+## Other included components
+
+The application also uses the Windows SDK bindings and the crates listed in `Cargo.toml` / `Cargo.lock`. Their exact resolved versions and license expressions are reported by `scripts/check-licenses.ps1`; retain upstream license texts and copyright notices required by each license when redistributing the application.

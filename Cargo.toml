@@ -4,7 +4,12 @@ version = "4.0.0"
 edition = "2024"
 authors = ["dekunocode"]
 license = "MIT"
-description = "四代目PDF職人 (Rust + GPUI 版)"
+description = "Portable Windows PDF page organizer, viewer, text/image extractor, and AES-256 encryptor built with Rust and GPUI"
+repository = "https://github.com/dekunocode/yondaime-pdf-syokunin"
+homepage = "https://github.com/dekunocode/yondaime-pdf-syokunin#readme"
+readme = "README.md"
+keywords = ["pdf", "gui", "gpui", "windows", "pdfium"]
+categories = ["gui", "multimedia::images"]
 
 [dependencies]
 async-channel = "2.5"

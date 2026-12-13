@@ -460,26 +460,26 @@ mod tests {
 
     #[test]
     fn path_normalization_matches_case_separators_and_verbatim() {
-        let a = normalize_path_key(Path::new(r"\\?\C:\Users\Test\Sample.PDF"));
-        let b = normalize_path_key(Path::new("c:/users/test/sample.pdf"));
-        let c = normalize_path_key(Path::new(r"C:\Users\Test\\Sample.pdf"));
+        let a = normalize_path_key(Path::new(r"\\?\C:\Fixtures\Sample.PDF"));
+        let b = normalize_path_key(Path::new("c:/fixtures/sample.pdf"));
+        let c = normalize_path_key(Path::new(r"C:\Fixtures\\Sample.pdf"));
         assert_eq!(a, b);
         assert_eq!(b, c);
 
         let sources = vec![SourceFileItem {
-            full_path: PathBuf::from(r"C:\Users\Test\Sample.PDF"),
+            full_path: PathBuf::from(r"C:\Fixtures\Sample.PDF"),
             file_name: "Sample.PDF".into(),
             page_count: 2,
             color_index: 0,
             is_password_protected: false,
         }];
-        assert!(is_path_in_sources(Path::new("c:/users/test/sample.pdf"), &sources));
+        assert!(is_path_in_sources(Path::new("c:/fixtures/sample.pdf"), &sources));
         assert!(is_path_in_sources(
-            Path::new(r"\\?\C:\Users\Test\sample.pdf"),
+            Path::new(r"\\?\C:\Fixtures\sample.pdf"),
             &sources
         ));
         assert!(!is_path_in_sources(
-            Path::new(r"C:\Users\Test\sample_edited.pdf"),
+            Path::new(r"C:\Fixtures\sample_edited.pdf"),
             &sources
         ));
     }

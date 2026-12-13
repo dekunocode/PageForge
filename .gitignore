@@ -2,3 +2,10 @@
 /dist/
 /scratch/
 **/*.rs.bk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.user
+*.log
+nul

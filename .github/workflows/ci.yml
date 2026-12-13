@@ -1,0 +1,26 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+      - name: Audit Windows dependency licenses
+        run: pwsh -NoProfile -File scripts/check-licenses.ps1
+      - name: Run tests
+        run: cargo test --locked
+      - name: Build release executable
+        run: pwsh -NoProfile -File scripts/build-release.ps1
