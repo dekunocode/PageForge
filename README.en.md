@@ -9,8 +9,13 @@
 
 ## Features
 
+v4.2.0 introduces a streamlined UI/UX overhaul featuring hover quick actions, a floating selection bar, full-text search, and a command palette.
+
 - Merge PDFs; extract, rotate, duplicate, reverse, delete, and drag-reorder pages
+- Drag and drop external PDFs to insert between pages, and batch-export using scissor split points
 - Virtualized page grid, zoom preview, prefetch cache, page ranges, and odd/even selection
+- Card hover quick actions, right-click context menu, multi-selection floating action bar, and collapsible 36px inspector rail
+- `Ctrl+F` full-text search across pages with match badges, and `Ctrl+K` command palette
 - Six UI languages: Japanese, English, Simplified Chinese, Traditional Chinese, Thai, and Spanish; initial language detection follows the Windows display language
 - Light and dark themes, recent PDFs, and persisted window settings
 - Preview PDF text, copy it to the clipboard, or save it as UTF-8 with BOM
