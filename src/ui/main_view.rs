@@ -1928,7 +1928,7 @@ impl MainView {
             return;
         }
         self.is_lang_menu_open = false;
-        let pdfs: Vec<PathBuf> = paths.paths().iter().cloned().collect();
+        let pdfs: Vec<PathBuf> = paths.paths().to_vec();
         if !pdfs.is_empty() {
             let replace = !self.workspace_active;
             self.start_load_files(pdfs, replace, cx);
@@ -4719,6 +4719,7 @@ impl MainView {
             .child(label.into())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn inspector_button(
         &self,
         id: &'static str,
@@ -6541,7 +6542,7 @@ fn decode_png_to_render_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     let mut bgra = img.into_raw();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let buf = image::ImageBuffer::from_raw(w, h, bgra)?;

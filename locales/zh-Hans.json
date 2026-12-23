@@ -1,5 +1,5 @@
 {
-  "app_title": "四代目PDF职人",
+  "app_title": "PageForge",
   "app_subtitle": "PDF 工作区",
   "workspace_open_prompt": "请打开 PDF 文件",
   "workspace_multi_title": "正在编辑 {count} 个 PDF",

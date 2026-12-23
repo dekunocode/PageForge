@@ -3453,6 +3453,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "pageforge"
+version = "4.1.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "embed-resource",
+ "flate2",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "lopdf",
+ "pdfium-render",
+ "rand 0.9.5",
+ "raw-window-handle",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smallvec",
+ "unicode-segmentation",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3526,30 +3550,6 @@ checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
  "hmac",
-]
-
-[[package]]
-name = "pdf-syokunin"
-version = "4.0.0"
-dependencies = [
- "async-channel",
- "chrono",
- "embed-resource",
- "flate2",
- "gpui",
- "gpui_platform",
- "image",
- "lopdf",
- "pdfium-render",
- "rand 0.9.5",
- "raw-window-handle",
- "rfd",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "smallvec",
- "unicode-segmentation",
- "windows 0.62.2",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
 
-function Convert-ChromaKeyToTransparentBitmap {
+function Load-RgbaBitmap {
     param([string] $Path)
 
     $absolutePath = (Resolve-Path -LiteralPath $Path).Path
@@ -24,84 +24,8 @@ function Convert-ChromaKeyToTransparentBitmap {
         [System.Windows.Media.PixelFormats]::Bgra32,
         $null,
         0)
-
-    $width = $converted.PixelWidth
-    $height = $converted.PixelHeight
-    $stride = $width * 4
-    $pixels = [byte[]]::new($stride * $height)
-    $converted.CopyPixels($pixels, $stride, 0)
-
-    $borderBlue = [Collections.Generic.List[byte]]::new()
-    $borderGreen = [Collections.Generic.List[byte]]::new()
-    $borderRed = [Collections.Generic.List[byte]]::new()
-    $sampleStep = [Math]::Max(1, [Math]::Floor([Math]::Min($width, $height) / 256))
-
-    for ($x = 0; $x -lt $width; $x += $sampleStep) {
-        foreach ($y in @(0, ($height - 1))) {
-            $offset = ($y * $stride) + ($x * 4)
-            $borderBlue.Add($pixels[$offset])
-            $borderGreen.Add($pixels[$offset + 1])
-            $borderRed.Add($pixels[$offset + 2])
-        }
-    }
-
-    for ($y = 0; $y -lt $height; $y += $sampleStep) {
-        foreach ($x in @(0, ($width - 1))) {
-            $offset = ($y * $stride) + ($x * 4)
-            $borderBlue.Add($pixels[$offset])
-            $borderGreen.Add($pixels[$offset + 1])
-            $borderRed.Add($pixels[$offset + 2])
-        }
-    }
-
-    $middle = [Math]::Floor($borderBlue.Count / 2)
-    $keyBlue = [double](($borderBlue | Sort-Object)[$middle])
-    $keyGreen = [double](($borderGreen | Sort-Object)[$middle])
-    $keyRed = [double](($borderRed | Sort-Object)[$middle])
-    $transparentDistance = 48.0
-    $opaqueDistance = 190.0
-
-    for ($offset = 0; $offset -lt $pixels.Length; $offset += 4) {
-        $blue = [double]$pixels[$offset]
-        $green = [double]$pixels[$offset + 1]
-        $red = [double]$pixels[$offset + 2]
-
-        $distance = [Math]::Sqrt(
-            [Math]::Pow($blue - $keyBlue, 2) +
-            [Math]::Pow($green - $keyGreen, 2) +
-            [Math]::Pow($red - $keyRed, 2))
-
-        if ($distance -le $transparentDistance) {
-            $pixels[$offset + 3] = 0
-            continue
-        }
-
-        if ($distance -ge $opaqueDistance) {
-            $pixels[$offset + 3] = 255
-            continue
-        }
-
-        $alpha = ($distance - $transparentDistance) / ($opaqueDistance - $transparentDistance)
-        $pixels[$offset] = [byte][Math]::Clamp(
-            [Math]::Round(($blue - ((1.0 - $alpha) * $keyBlue)) / $alpha), 0, 255)
-        $pixels[$offset + 1] = [byte][Math]::Clamp(
-            [Math]::Round(($green - ((1.0 - $alpha) * $keyGreen)) / $alpha), 0, 255)
-        $pixels[$offset + 2] = [byte][Math]::Clamp(
-            [Math]::Round(($red - ((1.0 - $alpha) * $keyRed)) / $alpha), 0, 255)
-        $pixels[$offset + 3] = [byte][Math]::Round(255.0 * $alpha)
-    }
-
-    $result = [System.Windows.Media.Imaging.BitmapSource]::Create(
-        $width,
-        $height,
-        $source.DpiX,
-        $source.DpiY,
-        [System.Windows.Media.PixelFormats]::Bgra32,
-        $null,
-        $pixels,
-        $stride)
-    $result.Freeze()
-    return $result
+    $converted.Freeze()
+    return $converted
 }
 
 function Convert-BitmapToPngBytes {
@@ -140,7 +64,7 @@ function Write-MultiSizeIcon {
         [string] $Path
     )
 
-    $sizes = @(16, 20, 24, 32, 40, 48, 64, 128, 256)
+    $sizes = @(16, 24, 32, 48, 64, 128, 256)
     $frames = [Collections.Generic.List[byte[]]]::new()
     foreach ($size in $sizes) {
         $frames.Add([byte[]](Convert-BitmapToPngBytes (Resize-Bitmap $Bitmap $size)))
@@ -178,16 +102,15 @@ function Write-MultiSizeIcon {
 }
 
 $null = New-Item -ItemType Directory -Path $OutputDirectory -Force
-$transparentBitmap = Convert-ChromaKeyToTransparentBitmap $SourcePath
+$sourceBitmap = Load-RgbaBitmap $SourcePath
 
-# EXEサイズを軽量に保つため、埋め込み用PNGは512x512に最適化する
-$png512 = Resize-Bitmap $transparentBitmap 512
+$png256 = Resize-Bitmap $sourceBitmap 256
 $pngPath = Join-Path $OutputDirectory 'app-icon.png'
-$pngBytes = [byte[]](Convert-BitmapToPngBytes $png512)
+$pngBytes = [byte[]](Convert-BitmapToPngBytes $png256)
 [IO.File]::WriteAllBytes($pngPath, $pngBytes)
 
 $iconPath = Join-Path $OutputDirectory 'app-icon.ico'
-Write-MultiSizeIcon $transparentBitmap $iconPath
+Write-MultiSizeIcon $sourceBitmap $iconPath
 
 Write-Output "PNG: $pngPath ($([Math]::Round($pngBytes.Length / 1KB, 1)) KB)"
 Write-Output "ICO: $iconPath ($([Math]::Round((Get-Item $iconPath).Length / 1KB, 1)) KB)"

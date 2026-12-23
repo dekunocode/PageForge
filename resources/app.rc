@@ -4,8 +4,8 @@
 1 ICON "../assets/app-icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 4,0,0,0
- PRODUCTVERSION 4,0,0,0
+ FILEVERSION 4,1,0,0
+ PRODUCTVERSION 4,1,0,0
  FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -14,20 +14,20 @@ VS_VERSION_INFO VERSIONINFO
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
-        BLOCK "041104B0"
+        BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "dekunocode"
-            VALUE "FileDescription", "四代目PDF職人"
-            VALUE "FileVersion", "4.0.0.0"
-            VALUE "InternalName", "四代目PDF職人.exe"
-            VALUE "LegalCopyright", "Copyright (c) 2026 dekunocode"
-            VALUE "OriginalFilename", "四代目PDF職人.exe"
-            VALUE "ProductName", "四代目PDF職人"
-            VALUE "ProductVersion", "4.0.0.0"
+            VALUE "CompanyName", "deku"
+            VALUE "FileDescription", "PageForge - Fast Offline PDF Page Organizer"
+            VALUE "FileVersion", "4.1.0.0"
+            VALUE "InternalName", "PageForge.exe"
+            VALUE "LegalCopyright", "Copyright (c) 2026 deku"
+            VALUE "OriginalFilename", "PageForge.exe"
+            VALUE "ProductName", "PageForge"
+            VALUE "ProductVersion", "4.1.0.0"
         END
     END
     BLOCK "VarFileInfo"
     BEGIN
-        VALUE "Translation", 0x0411, 1200
+        VALUE "Translation", 0x0409, 1200
     END
 END

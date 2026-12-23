@@ -1,8 +1,11 @@
-# 四代目PDF職人 (Rust + GPUI)
+# PageForge (Rust + GPUI)
 
-日本語 | [English](README.en.md)
+日本語 | [English](README.en.md) | [简体中文](README.zh-CN.md)
 
-三代目PDF職人（.NET / Avalonia）の後継となる、Rust + GPUI 製の Windows 向け PDF ページ編集・整理アプリです。PDFium を使った高速プレビューと、オフラインで使えるポータブル単一 EXE を提供します。
+**PageForge**（旧称：**四代目PDF職人** / *Yondaime PDF Syokunin*）は、Rust + GPUI 製の高速・オフライン対応 Windows 向け PDF ページ編集・整理アプリです。PDFium を使った高速プレビューと、ネットワーク接続不要で使えるポータブル単一 EXE を提供します。
+
+> **既存ユーザーの方へ（設定の自動引き継ぎ）**  
+> v4.1.0 よりアプリ名を **四代目PDF職人** から **PageForge** へ刷新しました。初回起動時に従来の設定フォルダ（`%LOCALAPPDATA%\四代目PDF職人\settings.json` 等）が存在する場合、最近使ったファイル・表示言語・テーマ・ウィンドウ位置などの設定を `%LOCALAPPDATA%\PageForge\settings.json` へ自動で引き継ぎます（旧設定ファイルはバックアップとしてそのまま残ります）。
 
 ## 主な機能
 
@@ -22,13 +25,9 @@
 |---|---|---|
 | ![ライトテーマの編集画面](docs/images/editor-light.png) | ![ダークテーマの編集画面](docs/images/editor-dark.png) | ![テキスト抽出ダイアログ](docs/images/text-extract-modal.png) |
 
-## 三代目からの進化
-
-三代目（.NET / Avalonia）を Rust + GPUI で再構築し、PDFium によるページ描画と仮想化グリッドを採用しました。Windows 向けの単一 EXE に PDFium DLL を内包するため、配布後はネットワーク接続なしで利用できます。機能と操作方法は上記の通りで、Rust 版の詳細な変更履歴は GitHub Releases で公開します。
-
 ## ダウンロードと使い方
 
-[GitHub Releases](https://github.com/dekunocode/yondaime-pdf-syokunin/releases) から Windows 用 EXE を取得してください。EXE を起動して PDF を開くか、PDF ファイルを EXE にドラッグ＆ドロップします。コマンドラインからは `四代目PDF職人.exe "C:\path\to\document.pdf"` のように PDF パスを渡せます。
+[GitHub Releases](https://github.com/dekunocode/yondaime-pdf-syokunin/releases) または最新版固定リンク [PageForge-win-x64.zip](https://github.com/dekunocode/yondaime-pdf-syokunin/releases/latest/download/PageForge-win-x64.zip) から Windows 版を取得してください。展開した `PageForge.exe` を起動して PDF を開くか、PDF ファイルを EXE にドラッグ＆ドロップします。コマンドラインからは `PageForge.exe "C:\path\to\document.pdf"` のように PDF パスを渡せます。
 
 ## ソースからビルド
 
@@ -39,7 +38,7 @@ cargo test --locked
 pwsh -NoProfile -File scripts/build-release.ps1
 ```
 
-生成物は `dist\四代目PDF職人.exe` です。依存ライセンスを検証するには `pwsh -NoProfile -File scripts/check-licenses.ps1` を実行してください。
+生成物は `dist\PageForge.exe`、`dist\PageForge-win-x64.zip`、`dist\PageForge-win-x64.zip.sha256` です。依存ライセンスを検証するには `pwsh -NoProfile -File scripts/check-licenses.ps1` を実行してください。
 
 ## ライセンス
 

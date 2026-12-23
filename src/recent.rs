@@ -11,6 +11,12 @@ use crate::safe_io;
 use crate::ui::theme::ThemeMode;
 
 const MAX_RECENT_ITEMS: usize = 10;
+const SETTINGS_DIR_NAME: &str = "PageForge";
+const LEGACY_SETTINGS_DIR_NAMES: &[&str] = &[
+    "四代目PDF職人",
+    "PdfSyokunin",
+    "yondaime-pdf-syokunin",
+];
 pub const MIN_WINDOW_WIDTH: f32 = 820.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 540.0;
 
@@ -59,6 +65,7 @@ struct StoredRecentItem {
 
 pub struct RecentFilesStore {
     settings_path: PathBuf,
+    legacy_paths: Vec<PathBuf>,
 }
 
 impl RecentFilesStore {
@@ -67,21 +74,51 @@ impl RecentFilesStore {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
+        Self::from_base_dir(&base)
+    }
+
+    fn from_base_dir(base: &Path) -> Self {
         Self {
-            settings_path: base.join("四代目PDF職人").join("settings.json"),
+            settings_path: base.join(SETTINGS_DIR_NAME).join("settings.json"),
+            legacy_paths: LEGACY_SETTINGS_DIR_NAMES
+                .iter()
+                .map(|name| base.join(name).join("settings.json"))
+                .collect(),
         }
     }
 
     #[allow(dead_code)]
     pub fn with_path(settings_path: PathBuf) -> Self {
-        Self { settings_path }
+        Self {
+            settings_path,
+            legacy_paths: Vec::new(),
+        }
+    }
+
+    fn has_legacy_file(&self) -> bool {
+        self.legacy_paths.iter().any(|p| p.is_file())
     }
 
     fn load_settings(&self) -> AppSettings {
-        let Ok(content) = fs::read_to_string(&self.settings_path) else {
-            return AppSettings::default();
-        };
-        serde_json::from_str::<AppSettings>(&content).unwrap_or_default()
+        match fs::read_to_string(&self.settings_path) {
+            Ok(content) => {
+                return serde_json::from_str::<AppSettings>(&content).unwrap_or_default();
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return AppSettings::default();
+            }
+            Err(_) => {}
+        }
+        for legacy_path in &self.legacy_paths {
+            let Ok(content) = fs::read_to_string(legacy_path) else {
+                continue;
+            };
+            if let Ok(settings) = serde_json::from_str::<AppSettings>(&content) {
+                self.save(&settings);
+                return settings;
+            }
+        }
+        AppSettings::default()
     }
 
     pub fn load_language(&self) -> Language {
@@ -173,7 +210,7 @@ impl RecentFilesStore {
             .into_iter()
             .filter(|item| Path::new(&item.full_path).exists())
             .collect();
-        items.sort_by(|a, b| b.last_opened_utc.cmp(&a.last_opened_utc));
+        items.sort_by_key(|a| std::cmp::Reverse(a.last_opened_utc));
         items.truncate(MAX_RECENT_ITEMS);
 
         items
@@ -231,7 +268,7 @@ impl RecentFilesStore {
             merged.push(item);
         }
 
-        merged.sort_by(|a, b| b.last_opened_utc.cmp(&a.last_opened_utc));
+        merged.sort_by_key(|a| std::cmp::Reverse(a.last_opened_utc));
         merged.truncate(MAX_RECENT_ITEMS);
 
         settings.recent_files = merged;
@@ -248,7 +285,7 @@ impl RecentFilesStore {
             .filter(|item| item.full_path.to_lowercase() != target_key)
             .collect();
 
-        if settings.is_empty() {
+        if settings.is_empty() && !self.has_legacy_file() {
             let _ = fs::remove_file(&self.settings_path);
         } else {
             self.save(&settings);
@@ -258,7 +295,7 @@ impl RecentFilesStore {
     pub fn clear(&self) {
         let mut settings = self.load_settings();
         settings.recent_files.clear();
-        if settings.is_empty() {
+        if settings.is_empty() && !self.has_legacy_file() {
             let _ = fs::remove_file(&self.settings_path);
         } else {
             self.save(&settings);
@@ -582,5 +619,91 @@ mod tests {
             resolve_window_bounds(Some(on_second), &displays),
             Some(on_second)
         );
+    }
+
+    #[test]
+    fn legacy_settings_migrate_safely_without_clobbering_new_file() {
+        let base = std::env::temp_dir().join(format!(
+            "pageforge_migration_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+
+        // 1. Legacy "四代目PDF職人" migrates into PageForge/settings.json
+        let legacy_ja_dir = base.join("四代目PDF職人");
+        fs::create_dir_all(&legacy_ja_dir).unwrap();
+        let sample_pdf = base.join("sample.pdf");
+        fs::write(&sample_pdf, b"%PDF-1.4").unwrap();
+        let legacy_json = serde_json::json!({
+            "recent_files": [{
+                "full_path": sample_pdf.to_string_lossy(),
+                "last_opened_utc": "2026-01-01T00:00:00Z"
+            }],
+            "language": "ja",
+            "theme": "light",
+            "page_zoom": 1.25
+        });
+        fs::write(
+            legacy_ja_dir.join("settings.json"),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let store = RecentFilesStore::from_base_dir(&base);
+        let new_path = base.join("PageForge").join("settings.json");
+        assert!(!new_path.exists());
+
+        assert_eq!(store.load_language(), Language::Ja);
+        assert_eq!(store.load_theme_mode(), ThemeMode::Light);
+        assert!((store.load_page_zoom() - 1.25).abs() < 0.001);
+        assert_eq!(store.load().len(), 1);
+        assert!(new_path.exists(), "migrated settings must be persisted to PageForge");
+        assert!(
+            legacy_ja_dir.join("settings.json").exists(),
+            "legacy settings file must stay intact as backup"
+        );
+
+        // 2. Clearing recent files does not re-import legacy entries when only recent_files existed
+        let base2 = base.join("clear_tombstone");
+        let legacy_pdf_dir = base2.join("PdfSyokunin");
+        fs::create_dir_all(&legacy_pdf_dir).unwrap();
+        let only_recent = serde_json::json!({
+            "recent_files": [{
+                "full_path": sample_pdf.to_string_lossy(),
+                "last_opened_utc": "2026-01-01T00:00:00Z"
+            }]
+        });
+        fs::write(
+            legacy_pdf_dir.join("settings.json"),
+            serde_json::to_string_pretty(&only_recent).unwrap(),
+        )
+        .unwrap();
+        let store2 = RecentFilesStore::from_base_dir(&base2);
+        assert_eq!(store2.load().len(), 1);
+        store2.clear();
+        assert!(
+            store2.load().is_empty(),
+            "clearing recent files must not re-import legacy recent files"
+        );
+
+        // 3. Corrupt primary legacy falls through to yondaime-pdf-syokunin, and new file takes precedence
+        let base3 = base.join("fallback_order");
+        fs::create_dir_all(base3.join("四代目PDF職人")).unwrap();
+        fs::write(base3.join("四代目PDF職人").join("settings.json"), "{corrupt").unwrap();
+        fs::create_dir_all(base3.join("yondaime-pdf-syokunin")).unwrap();
+        fs::write(
+            base3.join("yondaime-pdf-syokunin").join("settings.json"),
+            r#"{"language":"es","theme":"light"}"#,
+        )
+        .unwrap();
+        let store3 = RecentFilesStore::from_base_dir(&base3);
+        assert_eq!(store3.load_language(), Language::Es);
+        assert_eq!(store3.load_theme_mode(), ThemeMode::Light);
+
+        // Updating new PageForge settings is never overwritten by legacy files
+        store3.save_language(Language::Th);
+        assert_eq!(store3.load_language(), Language::Th);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

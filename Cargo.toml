@@ -1,10 +1,10 @@
 [package]
-name = "pdf-syokunin"
-version = "4.0.0"
+name = "pageforge"
+version = "4.1.0"
 edition = "2024"
-authors = ["dekunocode"]
+authors = ["deku"]
 license = "MIT"
-description = "Portable Windows PDF page organizer, viewer, text/image extractor, and AES-256 encryptor built with Rust and GPUI"
+description = "PageForge - Fast offline Windows PDF page organizer, viewer, text/image extractor, and AES-256 encryptor built with Rust and GPUI"
 repository = "https://github.com/dekunocode/yondaime-pdf-syokunin"
 homepage = "https://github.com/dekunocode/yondaime-pdf-syokunin#readme"
 readme = "README.md"

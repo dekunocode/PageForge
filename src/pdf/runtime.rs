@@ -12,7 +12,7 @@ use crate::pdf::error::WorkerError;
 static PDFIUM_DLL_ZLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pdfium.dll.zlib"));
 static EXTRACTED_DLL_PATH: OnceLock<Result<PathBuf, WorkerError>> = OnceLock::new();
 
-/// EXE に内包した圧縮済み pdfium.dll を %TEMP%\PdfSyokunin4\<hash>\pdfium.dll へ展開する。
+/// EXE に内包した圧縮済み pdfium.dll を %TEMP%\PageForge\<hash>\pdfium.dll へ展開する。
 pub fn ensure_pdfium_dll() -> Result<PathBuf, WorkerError> {
     EXTRACTED_DLL_PATH
         .get_or_init(extract_dll_inner)
@@ -26,7 +26,7 @@ fn extract_dll_inner() -> Result<PathBuf, WorkerError> {
     let hash_prefix: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
 
     let dir = std::env::temp_dir()
-        .join("PdfSyokunin4")
+        .join("PageForge")
         .join(hash_prefix);
     fs::create_dir_all(&dir).map_err(|e| WorkerError::PdfiumTempDir {
         detail: e.to_string(),

@@ -1,8 +1,11 @@
-# Yondaime PDF Syokunin (Rust + GPUI)
+# PageForge (Rust + GPUI)
 
-[日本語](README.md) | English
+[日本語](README.md) | English | [简体中文](README.zh-CN.md)
 
-A Windows PDF page organizer and editor built with Rust + GPUI, succeeding the third-generation .NET / Avalonia application. It uses PDFium for fast previews and is distributed as a portable, offline-capable single EXE.
+**PageForge** (formerly **四代目PDF職人 / Yondaime PDF Syokunin**) is a fast, offline Windows PDF page organizer and editor built with Rust + GPUI. It uses PDFium for responsive page rendering and ships as a portable single EXE with no network access required.
+
+> **Note for existing users (automatic settings migration)**  
+> Starting with v4.1.0, *四代目PDF職人 / Yondaime PDF Syokunin* has been renamed to **PageForge**. On first launch, if a legacy settings file exists (such as `%LOCALAPPDATA%\四代目PDF職人\settings.json`), PageForge automatically migrates your recent files, language, theme, and window preferences to `%LOCALAPPDATA%\PageForge\settings.json` while keeping the legacy file intact as a backup.
 
 ## Features
 
@@ -22,13 +25,9 @@ A Windows PDF page organizer and editor built with Rust + GPUI, succeeding the t
 |---|---|---|
 | ![Light theme editor](docs/images/editor-light.png) | ![Dark theme editor](docs/images/editor-dark.png) | ![Text extraction dialog](docs/images/text-extract-modal.png) |
 
-## What changed from the third generation
-
-The third-generation .NET / Avalonia app was rebuilt in Rust + GPUI, with PDFium rendering and a virtualized page grid. The Windows single EXE embeds the PDFium DLL, so the app can run without a network connection after distribution. GitHub Releases will carry version-specific change notes.
-
 ## Download and use
 
-Get the Windows EXE from [GitHub Releases](https://github.com/dekunocode/yondaime-pdf-syokunin/releases). Open a PDF in the app, drag a PDF onto the EXE, or pass a path such as `Yondaime PDF Syokunin.exe "C:\path\to\document.pdf"`.
+Get the latest Windows build from [GitHub Releases](https://github.com/dekunocode/yondaime-pdf-syokunin/releases) or via the permanent archive URL [PageForge-win-x64.zip](https://github.com/dekunocode/yondaime-pdf-syokunin/releases/latest/download/PageForge-win-x64.zip). Extract and run `PageForge.exe`, drag a PDF onto the EXE, or pass a path such as `PageForge.exe "C:\path\to\document.pdf"`.
 
 ## Build from source
 
@@ -39,7 +38,7 @@ cargo test --locked
 pwsh -NoProfile -File scripts/build-release.ps1
 ```
 
-The executable is written to `dist\四代目PDF職人.exe`. Run `pwsh -NoProfile -File scripts/check-licenses.ps1` to audit dependency licenses.
+Outputs are written to `dist\PageForge.exe`, `dist\PageForge-win-x64.zip`, and `dist\PageForge-win-x64.zip.sha256`. Run `pwsh -NoProfile -File scripts/check-licenses.ps1` to audit dependency licenses.
 
 ## License
 

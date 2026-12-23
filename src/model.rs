@@ -446,7 +446,7 @@ pub fn move_grid_index_vertical(
 }
 
 pub fn normalize_rotation(angle: i32) -> i32 {
-    ((angle % 360) + 360) % 360
+    angle.rem_euclid(360)
 }
 
 /// 元 PDF へ上書き保存した後に、各ページの参照先・回転角・original_index・パスワードを保存結果へ再同期する。

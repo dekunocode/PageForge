@@ -297,7 +297,7 @@ fn build_pdf_bytes_from_specs(
     for spec in pages {
         check_cancelled(cancel)?;
         let key = spec.source_path.to_string_lossy().to_lowercase();
-        if !source_docs.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = source_docs.entry(key) {
             let bytes = fs::read(&spec.source_path).map_err(|e| WorkerError::ReadSourcePdf {
                 path: spec.source_path.display().to_string(),
                 detail: e.to_string(),
@@ -307,7 +307,7 @@ fn build_pdf_bytes_from_specs(
                 .map_err(|e| WorkerError::OpenSourcePdf {
                     detail: e.to_string(),
                 })?;
-            source_docs.insert(key, doc);
+            entry.insert(doc);
         }
     }
 
