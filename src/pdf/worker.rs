@@ -186,6 +186,7 @@ pub enum WorkerCommand {
         job_id: u64,
         paths: Vec<PathBuf>,
         replace: bool,
+        insert_at: Option<usize>,
         cancel: Arc<AtomicBool>,
         password_rx: Receiver<PasswordResponse>,
     },
@@ -199,8 +200,18 @@ pub enum WorkerCommand {
         overwrote_source: bool,
         cancel: Arc<AtomicBool>,
     },
+    SaveSplitPdfs {
+        job_id: u64,
+        groups: Vec<(PathBuf, Vec<PageSpec>)>,
+        cancel: Arc<AtomicBool>,
+    },
     ExtractTextPreview {
         job_id: u64,
+        pages: Vec<PageSpec>,
+        cancel: Arc<AtomicBool>,
+    },
+    IndexSearchText {
+        index_id: u64,
         pages: Vec<PageSpec>,
         cancel: Arc<AtomicBool>,
     },
@@ -259,6 +270,7 @@ pub enum WorkerEvent {
     LoadedFiles {
         job_id: u64,
         replace: bool,
+        insert_at: Option<usize>,
         files: Vec<LoadedFileResult>,
         skipped_password_count: usize,
     },
@@ -269,6 +281,11 @@ pub enum WorkerEvent {
         is_export_selected: bool,
         overwrote_source: bool,
         saved_password: Option<String>,
+    },
+    SavedSplitPdfs {
+        job_id: u64,
+        output_dir: PathBuf,
+        saved_count: usize,
     },
     ExtractedTextPreview {
         job_id: u64,
@@ -297,6 +314,14 @@ pub enum WorkerEvent {
     },
     PreviewError {
         preview_id: u64,
+        error: WorkerError,
+    },
+    IndexedSearchText {
+        index_id: u64,
+        entries: Vec<((PathBuf, usize), String)>,
+    },
+    SearchIndexError {
+        index_id: u64,
         error: WorkerError,
     },
 }
@@ -339,6 +364,11 @@ impl PdfWorker {
                                             error,
                                         });
                                     }
+                                    WorkerCommand::IndexSearchText { index_id, .. } => {
+                                        let _ = event_tx.send_blocking(
+                                            WorkerEvent::SearchIndexError { index_id, error },
+                                        );
+                                    }
                                     WorkerCommand::PrefetchPreview { .. }
                                     | WorkerCommand::ClearPreviewCache => {}
                                     _ => {
@@ -372,10 +402,12 @@ fn command_job_id(cmd: &WorkerCommand) -> u64 {
     match cmd {
         WorkerCommand::LoadThumbnails { job_id, .. }
         | WorkerCommand::SavePages { job_id, .. }
+        | WorkerCommand::SaveSplitPdfs { job_id, .. }
         | WorkerCommand::ExtractTextPreview { job_id, .. }
         | WorkerCommand::SaveTextContent { job_id, .. }
         | WorkerCommand::ExtractImages { job_id, .. } => *job_id,
         WorkerCommand::RenderPreview { preview_id, .. } => *preview_id,
+        WorkerCommand::IndexSearchText { index_id, .. } => *index_id,
         WorkerCommand::PrefetchPreview { .. } | WorkerCommand::ClearPreviewCache => 0,
     }
 }
@@ -391,6 +423,7 @@ fn handle_command(
             job_id,
             paths,
             replace,
+            insert_at,
             cancel,
             password_rx,
         } => {
@@ -495,6 +528,7 @@ fn handle_command(
             let _ = event_tx.send_blocking(WorkerEvent::LoadedFiles {
                 job_id,
                 replace,
+                insert_at,
                 files: results,
                 skipped_password_count,
             });
@@ -545,6 +579,58 @@ fn handle_command(
                 }
             }
         }
+        WorkerCommand::SaveSplitPdfs {
+            job_id,
+            groups,
+            cancel,
+        } => {
+            let total_groups = groups.len();
+            let output_dir = groups
+                .first()
+                .and_then(|(p, _)| p.parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            let mut saved_count = 0usize;
+            for (idx, (output_path, pages)) in groups.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
+                    return;
+                }
+                let _ = event_tx.send_blocking(WorkerEvent::Progress {
+                    job_id,
+                    phase: ProgressPhase::BuildingPdf,
+                    current: idx + 1,
+                    total: total_groups,
+                });
+                match document::save_pages(
+                    pdfium,
+                    &pages,
+                    &output_path,
+                    None,
+                    &cancel,
+                    None,
+                ) {
+                    Ok(()) => {
+                        saved_count += 1;
+                    }
+                    Err(error) => {
+                        if cancel.load(Ordering::Relaxed)
+                            || matches!(error, WorkerError::Cancelled)
+                        {
+                            let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
+                        } else {
+                            let _ = event_tx.send_blocking(WorkerEvent::Error { job_id, error });
+                        }
+                        return;
+                    }
+                }
+            }
+            let _ = event_tx.send_blocking(WorkerEvent::SavedSplitPdfs {
+                job_id,
+                output_dir,
+                saved_count,
+            });
+        }
         WorkerCommand::ExtractTextPreview {
             job_id,
             pages,
@@ -570,6 +656,48 @@ fn handle_command(
                         let _ = event_tx.send_blocking(WorkerEvent::Cancelled { job_id });
                     } else {
                         let _ = event_tx.send_blocking(WorkerEvent::Error { job_id, error });
+                    }
+                }
+            }
+        }
+        WorkerCommand::IndexSearchText {
+            index_id,
+            pages,
+            cancel,
+        } => {
+            if pages.is_empty() || cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            match document::extract_text_pages(pdfium, &pages, &cancel, None) {
+                Ok(extracted) => {
+                    let entries = pages
+                        .into_iter()
+                        .zip(extracted)
+                        .map(|(spec, item)| {
+                            ((spec.source_path, spec.original_index), item.text)
+                        })
+                        .collect();
+                    let _ = event_tx.send_blocking(WorkerEvent::IndexedSearchText {
+                        index_id,
+                        entries,
+                    });
+                }
+                Err(WorkerError::NoTextFound) => {
+                    let entries = pages
+                        .into_iter()
+                        .map(|spec| ((spec.source_path, spec.original_index), String::new()))
+                        .collect();
+                    let _ = event_tx.send_blocking(WorkerEvent::IndexedSearchText {
+                        index_id,
+                        entries,
+                    });
+                }
+                Err(error) => {
+                    if !cancel.load(Ordering::Relaxed) && !matches!(error, WorkerError::Cancelled) {
+                        let _ = event_tx.send_blocking(WorkerEvent::SearchIndexError {
+                            index_id,
+                            error,
+                        });
                     }
                 }
             }

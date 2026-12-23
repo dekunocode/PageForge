@@ -258,5 +258,19 @@
   "err_range_invalid_count": "没有可选择的页面。",
   "err_range_empty": "请输入要选择的页码。",
   "err_range_invalid_syntax": "无法解析页码范围“{part}”。",
-  "err_range_out_of_range": "页码范围必须在 1 到 {page_count} 之间。"
+  "err_range_out_of_range": "页码范围必须在 1 到 {page_count} 之间。",
+  "btn_toggle_split": "在此拆分",
+  "tip_toggle_split": "在此页之后拆分 PDF",
+  "btn_export_split": "拆分导出 ({count})",
+  "busy_exporting_split": "正在导出拆分后的 PDF...",
+  "toast_exported_split": "已导出 {count} 个拆分 PDF 文件",
+  "btn_search": "查找",
+  "tip_search": "在页面中搜索文本",
+  "placeholder_search": "搜索页面中的文本...",
+  "search_indexing": "正在索引文本...",
+  "search_matches_count": "{count} 页匹配",
+  "btn_select_matches": "选中匹配页",
+  "tip_command_palette": "打开命令面板",
+  "placeholder_command_palette": "搜索命令...",
+  "palette_empty": "没有匹配的命令"
 }

@@ -258,5 +258,19 @@
   "err_range_invalid_count": "ページがありません。",
   "err_range_empty": "選択するページ番号を入力してください。",
   "err_range_invalid_syntax": "ページ範囲「{part}」を解釈できません。",
-  "err_range_out_of_range": "ページ範囲は 1〜{page_count} で指定してください。"
+  "err_range_out_of_range": "ページ範囲は 1〜{page_count} で指定してください。",
+  "btn_toggle_split": "ここで分割",
+  "tip_toggle_split": "このページの後ろでPDFを分割します",
+  "btn_export_split": "分割書き出し ({count})",
+  "busy_exporting_split": "分割PDFを書き出し中...",
+  "toast_exported_split": "{count} 件の分割PDFを書き出しました",
+  "btn_search": "検索",
+  "tip_search": "PDF内のテキストを検索",
+  "placeholder_search": "ページ内テキストを検索...",
+  "search_indexing": "テキスト解析中...",
+  "search_matches_count": "{count} ページ一致",
+  "btn_select_matches": "一致ページを選択",
+  "tip_command_palette": "コマンドパレットを開く",
+  "placeholder_command_palette": "コマンドを検索...",
+  "palette_empty": "一致するコマンドがありません"
 }

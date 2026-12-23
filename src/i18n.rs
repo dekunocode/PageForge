@@ -302,6 +302,20 @@ struct LocaleStrings {
     err_range_empty: String,
     err_range_invalid_syntax: String,
     err_range_out_of_range: String,
+    btn_toggle_split: String,
+    tip_toggle_split: String,
+    btn_export_split: String,
+    busy_exporting_split: String,
+    toast_exported_split: String,
+    btn_search: String,
+    tip_search: String,
+    placeholder_search: String,
+    search_indexing: String,
+    search_matches_count: String,
+    btn_select_matches: String,
+    tip_command_palette: String,
+    placeholder_command_palette: String,
+    palette_empty: String,
 }
 
 const RAW_JA: &str = include_str!("../locales/ja.json");
@@ -763,10 +777,12 @@ impl Language {
         &self.strings().tip_zoom_in
     }
 
+    #[allow(dead_code)]
     pub fn card_move_label(self) -> &'static str {
         &self.strings().card_move_label
     }
 
+    #[allow(dead_code)]
     pub fn tip_card_drag(self) -> &'static str {
         &self.strings().tip_card_drag
     }
@@ -904,6 +920,68 @@ impl Language {
         &self.strings().btn_export_selected
     }
 
+    pub fn btn_toggle_split(self) -> &'static str {
+        &self.strings().btn_toggle_split
+    }
+
+    pub fn tip_toggle_split(self) -> &'static str {
+        &self.strings().tip_toggle_split
+    }
+
+    pub fn btn_export_split(self, count: usize) -> String {
+        self.strings()
+            .btn_export_split
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn busy_exporting_split(self) -> &'static str {
+        &self.strings().busy_exporting_split
+    }
+
+    pub fn toast_exported_split(self, count: usize) -> String {
+        self.strings()
+            .toast_exported_split
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn btn_search(self) -> &'static str {
+        &self.strings().btn_search
+    }
+
+    pub fn tip_search(self) -> &'static str {
+        &self.strings().tip_search
+    }
+
+    pub fn placeholder_search(self) -> &'static str {
+        &self.strings().placeholder_search
+    }
+
+    pub fn search_indexing(self) -> &'static str {
+        &self.strings().search_indexing
+    }
+
+    pub fn search_matches_count(self, count: usize) -> String {
+        self.strings()
+            .search_matches_count
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn btn_select_matches(self) -> &'static str {
+        &self.strings().btn_select_matches
+    }
+
+    pub fn tip_command_palette(self) -> &'static str {
+        &self.strings().tip_command_palette
+    }
+
+    pub fn placeholder_command_palette(self) -> &'static str {
+        &self.strings().placeholder_command_palette
+    }
+
+    pub fn palette_empty(self) -> &'static str {
+        &self.strings().palette_empty
+    }
+
     pub fn btn_extract_text(self) -> &'static str {
         &self.strings().btn_extract_text
     }
@@ -996,15 +1074,19 @@ impl Language {
         &self.strings().tip_save_as_full
     }
 
+    pub fn status_selected_label(self, selected: usize) -> String {
+        let sel_tpl = if selected == 1 {
+            &self.strings().status_selected_one
+        } else {
+            &self.strings().status_selected_other
+        };
+        sel_tpl.replace("{count}", &selected.to_string())
+    }
+
     pub fn status_selection_text(self, total: usize, selected: usize) -> String {
         let pages = self.page_count_label(total);
         if selected > 0 {
-            let sel_tpl = if selected == 1 {
-                &self.strings().status_selected_one
-            } else {
-                &self.strings().status_selected_other
-            };
-            let selected_text = sel_tpl.replace("{count}", &selected.to_string());
+            let selected_text = self.status_selected_label(selected);
             self.strings()
                 .status_selection_with_selected
                 .replace("{pages}", &pages)

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -257,6 +257,7 @@ impl PageState {
 pub struct WorkspaceSnapshot {
     pub revision: u64,
     pub pages: Vec<PageState>,
+    pub action_label: Option<String>,
 }
 
 /// Undo 履歴を上限付きで管理し、保存基準リビジョンとの一致で未保存フラグを精密判定する。
@@ -286,19 +287,30 @@ impl RevisionHistory {
         self.saved_revision != Some(self.current_revision)
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    #[cfg(test)]
     pub fn push_before_edit(&mut self, pages: &[EditablePage]) {
+        self.push_before_edit_labeled(pages, None);
+    }
+
+    pub fn push_before_edit_labeled(
+        &mut self,
+        pages: &[EditablePage],
+        action_label: impl Into<Option<String>>,
+    ) {
         let snap = WorkspaceSnapshot {
             revision: self.current_revision,
             pages: pages.iter().map(PageState::from_page).collect(),
+            action_label: action_label.into(),
         };
-        self.undo_stack.push(snap);
-        if self.undo_stack.len() > MAX_UNDO_HISTORY {
-            let overflow = self.undo_stack.len() - MAX_UNDO_HISTORY;
-            self.undo_stack.drain(0..overflow);
-        }
-        self.redo_stack.clear();
-        self.next_revision += 1;
-        self.current_revision = self.next_revision;
+        self.push_captured_snapshot(snap);
     }
 
     pub fn push_captured_snapshot(&mut self, snap: WorkspaceSnapshot) {
@@ -312,16 +324,34 @@ impl RevisionHistory {
         self.current_revision = self.next_revision;
     }
 
-    pub fn capture(&self, pages: &[EditablePage]) -> WorkspaceSnapshot {
+
+    pub fn capture_labeled(
+        &self,
+        pages: &[EditablePage],
+        action_label: impl Into<Option<String>>,
+    ) -> WorkspaceSnapshot {
         WorkspaceSnapshot {
             revision: self.current_revision,
             pages: pages.iter().map(PageState::from_page).collect(),
+            action_label: action_label.into(),
         }
+    }
+
+    pub fn next_undo_label(&self) -> Option<&str> {
+        self.undo_stack
+            .last()
+            .and_then(|snap| snap.action_label.as_deref())
+    }
+
+    pub fn next_redo_label(&self) -> Option<&str> {
+        self.redo_stack
+            .last()
+            .and_then(|snap| snap.action_label.as_deref())
     }
 
     pub fn undo(&mut self, current_pages: &[EditablePage]) -> Option<Vec<EditablePage>> {
         let prev = self.undo_stack.pop()?;
-        let cur = self.capture(current_pages);
+        let cur = self.capture_labeled(current_pages, prev.action_label.clone());
         self.redo_stack.push(cur);
         self.current_revision = prev.revision;
         Some(prev.pages.into_iter().map(PageState::into_page).collect())
@@ -329,7 +359,7 @@ impl RevisionHistory {
 
     pub fn redo(&mut self, current_pages: &[EditablePage]) -> Option<Vec<EditablePage>> {
         let next = self.redo_stack.pop()?;
-        let cur = self.capture(current_pages);
+        let cur = self.capture_labeled(current_pages, next.action_label.clone());
         self.undo_stack.push(cur);
         if self.undo_stack.len() > MAX_UNDO_HISTORY {
             let overflow = self.undo_stack.len() - MAX_UNDO_HISTORY;
@@ -541,6 +571,136 @@ pub fn reorder_items_by_indices<T>(
     true
 }
 
+/// 単一ページ削除後に選択アンカー位置を整合させる。
+pub fn adjust_anchor_after_remove(anchor: Option<usize>, removed_index: usize) -> Option<usize> {
+    anchor.and_then(|last| {
+        if last == removed_index {
+            None
+        } else if last > removed_index {
+            Some(last - 1)
+        } else {
+            Some(last)
+        }
+    })
+}
+
+/// コンテキストメニュー等のポップアップ左上がビューポート内に収まるようクランプする。
+pub fn clamp_menu_origin(
+    pos_x: f32,
+    pos_y: f32,
+    menu_w: f32,
+    menu_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32) {
+    let margin = 8.0;
+    let max_x = (viewport_w - menu_w - margin).max(margin);
+    let max_y = (viewport_h - menu_h - margin).max(margin);
+    (pos_x.clamp(margin, max_x), pos_y.clamp(margin, max_y))
+}
+
+/// 指定スロット（未指定または範囲外なら末尾）へページ列を挿入する。
+pub fn insert_pages_at<T>(pages: &mut Vec<T>, slot: Option<usize>, incoming: Vec<T>) {
+    if incoming.is_empty() {
+        return;
+    }
+    let idx = slot.unwrap_or(pages.len()).min(pages.len());
+    pages.splice(idx..idx, incoming);
+}
+
+/// `split_after_ids` で指定されたページ直後の境界でページ列を連続チャンクへ分割する。
+pub fn partition_pages_by_split_ids(
+    pages: &[EditablePage],
+    split_after_ids: &HashSet<u64>,
+) -> Vec<Vec<PageSpec>> {
+    if pages.is_empty() {
+        return Vec::new();
+    }
+    let mut groups = Vec::new();
+    let mut current = Vec::new();
+    let last_idx = pages.len() - 1;
+    for (idx, page) in pages.iter().enumerate() {
+        current.push(page.to_spec());
+        if idx < last_idx && split_after_ids.contains(&page.id) {
+            groups.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+/// 分割書き出し用の連番ファイルパスを生成する（例: `doc_part01.pdf`）。
+pub fn build_split_output_path(
+    dir: &Path,
+    base_stem: &str,
+    part_index: usize,
+    total_parts: usize,
+) -> PathBuf {
+    let width = total_parts.max(10).to_string().len();
+    let sanitized: String = base_stem
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let stem = if trimmed.is_empty() {
+        "document"
+    } else {
+        trimmed
+    };
+    dir.join(format!("{stem}_part{:0width$}.pdf", part_index + 1, width = width))
+}
+
+/// 小文字化済みページテキストキャッシュからクエリに一致するページインデックスを返す。
+pub fn find_matching_page_indices(
+    pages: &[EditablePage],
+    normalized_text_cache: &HashMap<(PathBuf, usize), String>,
+    query: &str,
+) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    pages
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, page)| {
+            let key = (page.source_path.clone(), page.original_index);
+            normalized_text_cache
+                .get(&key)
+                .is_some_and(|text| text.contains(&needle))
+                .then_some(idx)
+        })
+        .collect()
+}
+
+/// コマンドパレット候補を空白区切りAND・大文字小文字無視で絞り込み、一致するインデックス一覧を返す。
+pub fn filter_command_indices(entries: &[(&str, &str)], query: &str) -> Vec<usize> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    if tokens.is_empty() {
+        return (0..entries.len()).collect();
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (label, keywords))| {
+            let label_lc = label.to_lowercase();
+            let kw_lc = keywords.to_lowercase();
+            tokens
+                .iter()
+                .all(|tok| label_lc.contains(tok) || kw_lc.contains(tok))
+                .then_some(idx)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,6 +711,13 @@ mod tests {
             height: h,
             bgra: vec![255u8; (w * h * 4) as usize],
         }
+    }
+
+    fn dummy_page(id: u64, rotation: i32, is_selected: bool) -> EditablePage {
+        let mut page = EditablePage::new(id, PathBuf::from("a.pdf"), 0, None, dummy_thumb(2, 2));
+        page.rotation = rotation;
+        page.is_selected = is_selected;
+        page
     }
 
     #[test]
@@ -732,5 +899,125 @@ mod tests {
         assert_eq!(move_grid_index_vertical(Some(6), 10, 4, -1), Some(2));
         assert_eq!(move_grid_index_vertical(Some(2), 10, 4, -1), Some(0)); // clamp
         assert_eq!(move_grid_index_vertical(Some(0), 0, 4, 1), None);
+    }
+
+    #[test]
+    fn adjust_anchor_after_remove_updates_index_correctly() {
+        assert_eq!(adjust_anchor_after_remove(None, 0), None);
+        assert_eq!(adjust_anchor_after_remove(Some(2), 2), None);
+        assert_eq!(adjust_anchor_after_remove(Some(2), 0), Some(1));
+        assert_eq!(adjust_anchor_after_remove(Some(2), 3), Some(2));
+    }
+
+    #[test]
+    fn revision_history_preserves_undo_and_redo_action_labels() {
+        let mut history = RevisionHistory::default();
+        history.reset_clean();
+        let mut pages = vec![dummy_page(1, 0, false)];
+
+        assert_eq!(history.next_undo_label(), None);
+        assert_eq!(history.next_redo_label(), None);
+
+        history.push_before_edit_labeled(&pages, Some("Rotate right".to_string()));
+        pages[0].rotation = 90;
+        assert_eq!(history.next_undo_label(), Some("Rotate right"));
+        assert_eq!(history.next_redo_label(), None);
+
+        pages = history.undo(&pages).expect("undo should restore page");
+        assert_eq!(pages[0].rotation, 0);
+        assert_eq!(history.next_undo_label(), None);
+        assert_eq!(history.next_redo_label(), Some("Rotate right"));
+
+        pages = history.redo(&pages).expect("redo should reapply page");
+        assert_eq!(pages[0].rotation, 90);
+        assert_eq!(history.next_undo_label(), Some("Rotate right"));
+        assert_eq!(history.next_redo_label(), None);
+    }
+
+    #[test]
+    fn clamp_menu_origin_keeps_popup_inside_viewport() {
+        assert_eq!(clamp_menu_origin(120.0, 150.0, 200.0, 260.0, 1280.0, 800.0), (120.0, 150.0));
+        assert_eq!(clamp_menu_origin(1250.0, 760.0, 200.0, 260.0, 1280.0, 800.0), (1072.0, 532.0));
+        assert_eq!(clamp_menu_origin(-10.0, 2.0, 200.0, 260.0, 1280.0, 800.0), (8.0, 8.0));
+        assert_eq!(clamp_menu_origin(100.0, 100.0, 300.0, 400.0, 200.0, 200.0), (8.0, 8.0));
+    }
+
+    #[test]
+    fn insert_pages_at_handles_middle_end_and_out_of_bounds() {
+        let mut items = vec![1, 2, 3];
+        insert_pages_at(&mut items, Some(1), vec![10, 11]);
+        assert_eq!(items, vec![1, 10, 11, 2, 3]);
+
+        insert_pages_at(&mut items, None, vec![99]);
+        assert_eq!(items, vec![1, 10, 11, 2, 3, 99]);
+
+        insert_pages_at(&mut items, Some(999), vec![100]);
+        assert_eq!(items, vec![1, 10, 11, 2, 3, 99, 100]);
+    }
+
+    #[test]
+    fn partition_pages_by_split_ids_splits_contiguously_and_ignores_trailing() {
+        let pages = vec![
+            dummy_page(10, 0, false),
+            dummy_page(20, 0, false),
+            dummy_page(30, 0, false),
+            dummy_page(40, 0, false),
+        ];
+        let splits = HashSet::from([10u64, 30u64, 40u64, 999u64]);
+        let groups = partition_pages_by_split_ids(&pages, &splits);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].len(), 1);
+        assert_eq!(groups[1].len(), 2);
+        assert_eq!(groups[2].len(), 1);
+    }
+
+    #[test]
+    fn build_split_output_path_pads_digits_cleanly() {
+        let dir = Path::new("C:\\out");
+        assert_eq!(
+            build_split_output_path(dir, "report", 0, 3),
+            dir.join("report_part01.pdf")
+        );
+        assert_eq!(
+            build_split_output_path(dir, "", 9, 120),
+            dir.join("document_part010.pdf")
+        );
+        assert_eq!(
+            build_split_output_path(dir, "../a:b*", 0, 2),
+            dir.join("_a_b__part01.pdf")
+        );
+    }
+
+    #[test]
+    fn find_matching_page_indices_matches_case_insensitively_and_ignores_blank_query() {
+        let pages = vec![
+            EditablePage::new(1, PathBuf::from("a.pdf"), 0, None, dummy_thumb(2, 2)),
+            EditablePage::new(2, PathBuf::from("a.pdf"), 1, None, dummy_thumb(2, 2)),
+            EditablePage::new(3, PathBuf::from("a.pdf"), 2, None, dummy_thumb(2, 2)),
+        ];
+        let mut cache = HashMap::new();
+        cache.insert((PathBuf::from("a.pdf"), 0), "Invoice Total: 1000".to_lowercase());
+        cache.insert((PathBuf::from("a.pdf"), 1), "請求書 合計金額".to_lowercase());
+        cache.insert((PathBuf::from("a.pdf"), 2), "Appendix INVOICE".to_lowercase());
+
+        assert!(find_matching_page_indices(&pages, &cache, "   ").is_empty());
+        assert_eq!(find_matching_page_indices(&pages, &cache, "INVOICE"), vec![0, 2]);
+        assert_eq!(find_matching_page_indices(&pages, &cache, "請求書"), vec![1]);
+        assert!(find_matching_page_indices(&pages, &cache, "missing").is_empty());
+    }
+
+    #[test]
+    fn filter_command_indices_supports_multi_token_and_case_insensitive_search() {
+        let entries = [
+            ("保存", "save ctrl+s"),
+            ("右回転", "rotate right r"),
+            ("左回転", "rotate left l"),
+            ("分割書き出し (2)", "split export"),
+        ];
+        assert_eq!(filter_command_indices(&entries, ""), vec![0, 1, 2, 3]);
+        assert_eq!(filter_command_indices(&entries, "  ROTATE  right "), vec![1]);
+        assert_eq!(filter_command_indices(&entries, "回転"), vec![1, 2]);
+        assert_eq!(filter_command_indices(&entries, "ctrl+s"), vec![0]);
+        assert!(filter_command_indices(&entries, "rotate split").is_empty());
     }
 }

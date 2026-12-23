@@ -258,5 +258,19 @@
   "err_range_invalid_count": "沒有可選取的頁面。",
   "err_range_empty": "請輸入要選取的頁碼。",
   "err_range_invalid_syntax": "無法解析頁碼範圍「{part}」。",
-  "err_range_out_of_range": "頁碼範圍必須在 1 到 {page_count} 之間。"
+  "err_range_out_of_range": "頁碼範圍必須在 1 到 {page_count} 之間。",
+  "btn_toggle_split": "在此分割",
+  "tip_toggle_split": "在此頁之後分割 PDF",
+  "btn_export_split": "分割匯出 ({count})",
+  "busy_exporting_split": "正在匯出分割後的 PDF...",
+  "toast_exported_split": "已匯出 {count} 個分割 PDF 檔案",
+  "btn_search": "尋找",
+  "tip_search": "在頁面中搜尋文字",
+  "placeholder_search": "搜尋頁面中的文字...",
+  "search_indexing": "正在索引文字...",
+  "search_matches_count": "{count} 頁符合",
+  "btn_select_matches": "選取符合頁",
+  "tip_command_palette": "開啟命令面板",
+  "placeholder_command_palette": "搜尋命令...",
+  "palette_empty": "沒有符合的命令"
 }

@@ -258,5 +258,19 @@
   "err_range_invalid_count": "No hay páginas disponibles.",
   "err_range_empty": "Introduce los números de página.",
   "err_range_invalid_syntax": "No se puede interpretar el rango \"{part}\".",
-  "err_range_out_of_range": "Indica páginas entre 1 y {page_count}."
+  "err_range_out_of_range": "Indica páginas entre 1 y {page_count}.",
+  "btn_toggle_split": "Dividir aquí",
+  "tip_toggle_split": "Divide el PDF después de esta página",
+  "btn_export_split": "Exportar división ({count})",
+  "busy_exporting_split": "Exportando PDF divididos...",
+  "toast_exported_split": "Se exportaron {count} archivos PDF divididos",
+  "btn_search": "Buscar",
+  "tip_search": "Buscar texto en las páginas",
+  "placeholder_search": "Buscar texto en páginas...",
+  "search_indexing": "Indexando texto...",
+  "search_matches_count": "{count} páginas coinciden",
+  "btn_select_matches": "Seleccionar coincidencias",
+  "tip_command_palette": "Abrir paleta de comandos",
+  "placeholder_command_palette": "Escribe un comando...",
+  "palette_empty": "No hay comandos coincidentes"
 }

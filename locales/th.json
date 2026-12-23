@@ -258,5 +258,19 @@
   "err_range_invalid_count": "ไม่มีหน้าให้เลือก",
   "err_range_empty": "กรุณาป้อน\u200bหมายเลขหน้า\u200bที่ต้องการเลือก",
   "err_range_invalid_syntax": "ไม่สามารถ\u200bตีความ\u200bช่วงหน้า \"{part}\" ได้",
-  "err_range_out_of_range": "กรุณาระบุ\u200bช่วงหน้า\u200bระหว่าง 1 ถึง {page_count}"
+  "err_range_out_of_range": "กรุณาระบุ\u200bช่วงหน้า\u200bระหว่าง 1 ถึง {page_count}",
+  "btn_toggle_split": "แบ่งที่นี่",
+  "tip_toggle_split": "แบ่งไฟล์ PDF หลังหน้านี้",
+  "btn_export_split": "ส่งออกแยกไฟล์ ({count})",
+  "busy_exporting_split": "กำลังส่งออกไฟล์ PDF ที่แบ่ง...",
+  "toast_exported_split": "ส่งออกไฟล์ PDF ที่แบ่งแล้ว {count} ไฟล์",
+  "btn_search": "ค้นหา",
+  "tip_search": "ค้นหาข้อความในหน้าเอกสาร",
+  "placeholder_search": "ค้นหาข้อความในหน้า...",
+  "search_indexing": "กำลังทำดัชนีข้อความ...",
+  "search_matches_count": "ตรงกัน {count} หน้า",
+  "btn_select_matches": "เลือกหน้าที่ตรงกัน",
+  "tip_command_palette": "เปิดชุดคำสั่ง",
+  "placeholder_command_palette": "พิมพ์คำสั่ง...",
+  "palette_empty": "ไม่พบคำสั่งที่ตรงกัน"
 }

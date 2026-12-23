@@ -258,5 +258,19 @@
   "err_range_invalid_count": "No pages available.",
   "err_range_empty": "Enter page numbers to select.",
   "err_range_invalid_syntax": "Cannot parse page range \"{part}\".",
-  "err_range_out_of_range": "Enter pages between 1 and {page_count}."
+  "err_range_out_of_range": "Enter pages between 1 and {page_count}.",
+  "btn_toggle_split": "Split here",
+  "tip_toggle_split": "Split the PDF after this page",
+  "btn_export_split": "Export Split ({count})",
+  "busy_exporting_split": "Exporting split PDFs...",
+  "toast_exported_split": "Exported {count} split PDF files",
+  "btn_search": "Find",
+  "tip_search": "Search text across pages",
+  "placeholder_search": "Search text in pages...",
+  "search_indexing": "Indexing text...",
+  "search_matches_count": "{count} pages matched",
+  "btn_select_matches": "Select matches",
+  "tip_command_palette": "Open command palette",
+  "placeholder_command_palette": "Type a command...",
+  "palette_empty": "No matching commands"
 }
