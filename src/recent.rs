@@ -30,7 +30,11 @@ pub struct StoredWindowBounds {
     pub maximized: bool,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+fn default_auto_check_updates() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct AppSettings {
     #[serde(default)]
     recent_files: Vec<StoredRecentItem>,
@@ -44,6 +48,25 @@ struct AppSettings {
     last_directory: Option<String>,
     #[serde(default)]
     theme: Option<ThemeMode>,
+    #[serde(default = "default_auto_check_updates")]
+    auto_check_updates: bool,
+    #[serde(default)]
+    last_update_check_epoch: u64,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            recent_files: Vec::new(),
+            language: None,
+            window_bounds: None,
+            page_zoom: None,
+            last_directory: None,
+            theme: None,
+            auto_check_updates: default_auto_check_updates(),
+            last_update_check_epoch: 0,
+        }
+    }
 }
 
 impl AppSettings {
@@ -54,6 +77,8 @@ impl AppSettings {
             && self.page_zoom.is_none()
             && self.last_directory.is_none()
             && self.theme.is_none()
+            && self.auto_check_updates
+            && self.last_update_check_epoch == 0
     }
 }
 
@@ -199,6 +224,26 @@ impl RecentFilesStore {
     pub fn save_theme_mode(&self, mode: ThemeMode) {
         let mut settings = self.load_settings();
         settings.theme = Some(mode);
+        self.save(&settings);
+    }
+
+    pub fn load_auto_check_updates(&self) -> bool {
+        self.load_settings().auto_check_updates
+    }
+
+    pub fn save_auto_check_updates(&self, enabled: bool) {
+        let mut settings = self.load_settings();
+        settings.auto_check_updates = enabled;
+        self.save(&settings);
+    }
+
+    pub fn load_last_update_check_epoch(&self) -> u64 {
+        self.load_settings().last_update_check_epoch
+    }
+
+    pub fn save_last_update_check_epoch(&self, epoch: u64) {
+        let mut settings = self.load_settings();
+        settings.last_update_check_epoch = epoch;
         self.save(&settings);
     }
 
@@ -539,6 +584,8 @@ mod tests {
         assert_eq!(store.load_page_zoom(), 1.0);
         assert_eq!(store.load_last_directory(), None);
         assert_eq!(store.load_theme_mode(), ThemeMode::Dark);
+        assert!(store.load_auto_check_updates());
+        assert_eq!(store.load_last_update_check_epoch(), 0);
 
         // 新規フィールド保存＆往復確認
         let wb = StoredWindowBounds {
@@ -552,11 +599,15 @@ mod tests {
         store.save_page_zoom(1.3);
         store.save_last_directory(&temp_dir);
         store.save_theme_mode(ThemeMode::Light);
+        store.save_auto_check_updates(false);
+        store.save_last_update_check_epoch(1_735_000_000);
 
         assert_eq!(store.load_window_bounds(), Some(wb));
         assert!((store.load_page_zoom() - 1.3).abs() < 0.001);
         assert!(store.load_last_directory().is_some());
         assert_eq!(store.load_theme_mode(), ThemeMode::Light);
+        assert!(!store.load_auto_check_updates());
+        assert_eq!(store.load_last_update_check_epoch(), 1_735_000_000);
         assert_eq!(store.load_language(), Language::En);
 
         // 履歴 10 件拡張確認

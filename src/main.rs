@@ -7,6 +7,7 @@ mod pdf;
 mod recent;
 mod safe_io;
 mod ui;
+mod updater;
 mod win32;
 
 use std::path::PathBuf;

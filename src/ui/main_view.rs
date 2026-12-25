@@ -32,6 +32,7 @@ use crate::recent::{
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::{Theme, ThemeMode};
+use crate::updater::{self, CheckOutcome, UpdateInfo};
 use crate::win32::{
     HwndHandle, apply_window_icon, confirm_dialog_async, extract_hwnd, open_in_explorer_async,
     show_error_dialog_async, show_warning_dialog_async,
@@ -191,6 +192,8 @@ enum CommandId {
     Redo,
     ToggleInspector,
     ToggleTheme,
+    CheckUpdates,
+    ToggleAutoUpdate,
     ShowShortcuts,
     NewWorkspace,
 }
@@ -342,6 +345,11 @@ pub struct MainView {
     lang_menu_index: usize,
     is_recent_menu_open: bool,
     is_shortcuts_modal_open: bool,
+    is_update_modal_open: bool,
+    auto_check_updates: bool,
+    is_checking_updates: bool,
+    available_update: Option<UpdateInfo>,
+    update_check_error: Option<String>,
     is_source_pane_collapsed: bool,
     is_inspector_collapsed: bool,
 
@@ -392,6 +400,8 @@ pub struct MainView {
     text_save_focus: FocusHandle,
     text_close_focus: FocusHandle,
     shortcuts_close_focus: FocusHandle,
+    update_open_url_focus: FocusHandle,
+    update_close_focus: FocusHandle,
 
     is_busy: bool,
     is_cancelling: bool,
@@ -454,6 +464,7 @@ impl MainView {
         let recent_files = recent_store.load();
         let initial_zoom = recent_store.load_page_zoom();
         let last_directory = recent_store.load_last_directory();
+        let auto_check_updates = recent_store.load_auto_check_updates();
 
         let range_input = cx.new(|cx| {
             TextInput::new(
@@ -651,6 +662,8 @@ impl MainView {
         let text_save_focus = cx.focus_handle();
         let text_close_focus = cx.focus_handle();
         let shortcuts_close_focus = cx.focus_handle();
+        let update_open_url_focus = cx.focus_handle();
+        let update_close_focus = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
         let initial_lang_idx = Language::ALL
@@ -673,6 +686,11 @@ impl MainView {
             lang_menu_index: initial_lang_idx,
             is_recent_menu_open: false,
             is_shortcuts_modal_open: false,
+            is_update_modal_open: false,
+            auto_check_updates,
+            is_checking_updates: false,
+            available_update: None,
+            update_check_error: None,
             is_source_pane_collapsed: false,
             is_inspector_collapsed: false,
             workspace_active: false,
@@ -713,6 +731,8 @@ impl MainView {
             text_save_focus,
             text_close_focus,
             shortcuts_close_focus,
+            update_open_url_focus,
+            update_close_focus,
             is_busy: false,
             is_cancelling: false,
             is_dialog_open: false,
@@ -746,6 +766,15 @@ impl MainView {
 
         if !startup_paths.is_empty() {
             view.start_load_files(startup_paths, true, cx);
+        }
+
+        let last_update_epoch = view.recent_store.load_last_update_check_epoch();
+        if updater::should_auto_check(
+            view.auto_check_updates,
+            last_update_epoch,
+            updater::current_epoch_secs(),
+        ) {
+            view.start_update_check(false, cx);
         }
 
         view
@@ -852,6 +881,7 @@ impl MainView {
             || self.is_dialog_open
             || self.password_prompt.is_some()
             || self.extracted_text_modal.is_some()
+            || self.is_update_modal_open
         {
             return;
         }
@@ -873,6 +903,140 @@ impl MainView {
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
+    }
+
+    fn open_update_modal(
+        &mut self,
+        run_check: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy
+            || self.is_dialog_open
+            || self.password_prompt.is_some()
+            || self.extracted_text_modal.is_some()
+            || self.is_shortcuts_modal_open
+            || self.preview.is_some()
+        {
+            return;
+        }
+        self.is_lang_menu_open = false;
+        self.is_recent_menu_open = false;
+        self.is_select_menu_open = false;
+        self.card_context_menu = None;
+        self.is_command_palette_open = false;
+        self.is_update_modal_open = true;
+        if self.available_update.is_some() {
+            window.focus(&self.update_open_url_focus, cx);
+        } else {
+            window.focus(&self.update_close_focus, cx);
+        }
+        if run_check {
+            self.start_update_check(true, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn close_update_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_update_modal_open {
+            self.is_update_modal_open = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_auto_check_updates(&mut self, cx: &mut Context<Self>) {
+        self.auto_check_updates = !self.auto_check_updates;
+        self.recent_store
+            .save_auto_check_updates(self.auto_check_updates);
+        let msg = if self.auto_check_updates {
+            self.lang.toast_auto_update_on()
+        } else {
+            self.lang.toast_auto_update_off()
+        };
+        self.show_info_toast(msg, cx);
+    }
+
+    fn open_update_download_page(&mut self, cx: &mut Context<Self>) {
+        if let Err(detail) = updater::open_download_page() {
+            let msg = self.lang.err_update_open_browser(&detail);
+            self.show_error_toast(msg, cx);
+        }
+    }
+
+    fn start_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.is_checking_updates {
+            return;
+        }
+        self.is_checking_updates = true;
+        if manual {
+            self.update_check_error = None;
+        }
+        cx.notify();
+
+        let (tx, rx) = async_channel::bounded(1);
+        let spawn_res = std::thread::Builder::new()
+            .name("pageforge-update-check".into())
+            .spawn(move || {
+                let res = updater::check_latest_release();
+                let _ = tx.send_blocking(res);
+            });
+        if spawn_res.is_err() {
+            self.is_checking_updates = false;
+            if manual {
+                self.update_check_error = Some(self.lang.format_update_error(
+                    &updater::UpdateError::Network("failed to start check thread".into()),
+                ));
+            }
+            cx.notify();
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await;
+            let _ = this.update(cx, |view, cx| {
+                view.is_checking_updates = false;
+                match result {
+                    Ok(Ok(CheckOutcome::UpdateAvailable(info))) => {
+                        view.recent_store
+                            .save_last_update_check_epoch(updater::current_epoch_secs());
+                        let ver = info.version.clone();
+                        view.available_update = Some(info);
+                        view.update_check_error = None;
+                        if manual && !view.is_update_modal_open {
+                            view.show_info_toast(view.lang.toast_update_available(&ver), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Ok(Ok(CheckOutcome::UpToDate)) => {
+                        view.recent_store
+                            .save_last_update_check_epoch(updater::current_epoch_secs());
+                        view.available_update = None;
+                        view.update_check_error = None;
+                        if manual && !view.is_update_modal_open {
+                            view.show_info_toast(
+                                view.lang.toast_update_uptodate(updater::CURRENT_VERSION),
+                                cx,
+                            );
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        if manual {
+                            view.update_check_error = Some(view.lang.format_update_error(&err));
+                        }
+                        cx.notify();
+                    }
+                    Err(_) => {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn toggle_source_pane(&mut self, cx: &mut Context<Self>) {
@@ -985,6 +1149,17 @@ impl MainView {
         if self.is_shortcuts_modal_open {
             window.focus(&self.shortcuts_close_focus, cx);
             cx.notify();
+            return;
+        }
+        if self.is_update_modal_open {
+            let order = [
+                self.update_open_url_focus.clone(),
+                self.update_close_focus.clone(),
+            ];
+            let cur = order.iter().position(|h| h.is_focused(window)).unwrap_or(0);
+            let next = (cur as isize + delta).rem_euclid(order.len() as isize) as usize;
+            window.focus(&order[next], cx);
+            cx.notify();
         }
     }
 
@@ -1011,6 +1186,14 @@ impl MainView {
         }
         if self.is_shortcuts_modal_open {
             self.close_shortcuts_modal(window, cx);
+            return;
+        }
+        if self.is_update_modal_open {
+            if self.update_open_url_focus.is_focused(window) {
+                self.open_update_download_page(cx);
+            } else if self.update_close_focus.is_focused(window) {
+                self.close_update_modal(window, cx);
+            }
         }
     }
 
@@ -1021,6 +1204,8 @@ impl MainView {
             self.close_extracted_text_modal(window, cx);
         } else if self.is_shortcuts_modal_open {
             self.close_shortcuts_modal(window, cx);
+        } else if self.is_update_modal_open {
+            self.close_update_modal(window, cx);
         }
     }
 
@@ -1113,6 +1298,7 @@ impl MainView {
             || self.password_prompt.is_some()
             || self.extracted_text_modal.is_some()
             || self.is_shortcuts_modal_open
+            || self.is_update_modal_open
             || self.is_command_palette_open
     }
 
@@ -2438,6 +2624,10 @@ impl MainView {
             self.close_shortcuts_modal(window, cx);
             return;
         }
+        if self.is_update_modal_open {
+            self.close_update_modal(window, cx);
+            return;
+        }
         if self.is_busy && !self.is_dialog_open {
             self.cancel_operation(cx);
             return;
@@ -3422,6 +3612,7 @@ impl MainView {
             && self.password_prompt.is_none()
             && self.extracted_text_modal.is_none()
             && !self.is_shortcuts_modal_open
+            && !self.is_update_modal_open
             && self.preview.is_none()
     }
 
@@ -3617,6 +3808,22 @@ impl MainView {
             keywords: "theme dark light mode",
         });
         cmds.push(PaletteCommand {
+            id: CommandId::CheckUpdates,
+            label: l.btn_check_updates().to_string(),
+            shortcut: None,
+            keywords: "update check version release download",
+        });
+        cmds.push(PaletteCommand {
+            id: CommandId::ToggleAutoUpdate,
+            label: if self.auto_check_updates {
+                l.cmd_toggle_auto_update_off().to_string()
+            } else {
+                l.cmd_toggle_auto_update_on().to_string()
+            },
+            shortcut: None,
+            keywords: "update auto check startup toggle",
+        });
+        cmds.push(PaletteCommand {
             id: CommandId::ShowShortcuts,
             label: l.tip_shortcuts().to_string(),
             shortcut: Some("F1"),
@@ -3715,6 +3922,8 @@ impl MainView {
             CommandId::Redo => self.redo(cx),
             CommandId::ToggleInspector => self.toggle_inspector_pane(cx),
             CommandId::ToggleTheme => self.toggle_theme(cx),
+            CommandId::CheckUpdates => self.open_update_modal(true, window, cx),
+            CommandId::ToggleAutoUpdate => self.toggle_auto_check_updates(cx),
             CommandId::ShowShortcuts => self.toggle_shortcuts_modal(window, cx),
             CommandId::NewWorkspace => self.new_workspace(cx),
         }
@@ -4060,7 +4269,53 @@ impl MainView {
                     .child(div().w(px(1.0)).h(px(20.0)).mx(px(4.0)).bg(t.border))
                     .child(self.top_bar_button("btn-theme", theme_icon, theme_tip, None, can_chrome, false, cx.listener(|this, _, _, cx| this.toggle_theme(cx))))
                     .child(self.top_bar_button("btn-command-palette", "⚡", l.tip_command_palette(), Some("Ctrl+K"), self.can_open_command_palette(), false, cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))))
-                    .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.is_command_palette_open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
+                    .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.is_update_modal_open && !self.is_command_palette_open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
+                    .when_some(self.available_update.clone(), |el, info| {
+                        let badge_label = l.update_badge_label(&info.version);
+                        let badge_tip = l.tip_update_available(&info.version);
+                        let mut badge = div()
+                            .id("btn-update-badge")
+                            .min_h(px(28.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(14.0))
+                            .bg(t.accent_soft)
+                            .border_1()
+                            .border_color(t.accent)
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.accent)
+                            .whitespace_nowrap()
+                            .tooltip(build_tooltip(badge_tip, None, t, l.ui_font()));
+                        if can_chrome {
+                            badge = badge
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(t.accent).text_color(t.accent_text))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_update_modal(false, window, cx);
+                                }));
+                        } else {
+                            badge = badge.opacity(0.45);
+                        }
+                        el.child(badge.child(badge_label))
+                    })
+                    .when(self.available_update.is_none(), |el| {
+                        el.child(self.top_bar_button(
+                            "btn-check-updates",
+                            "↻",
+                            l.tip_check_updates(),
+                            None,
+                            can_chrome,
+                            false,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_update_modal(true, window, cx);
+                            }),
+                        ))
+                    })
                     .child(self.top_bar_button("btn-language", l.code(), l.tip_language(), None, can_chrome, false, cx.listener(|this, _, _, cx| {
                         this.toggle_lang_menu(cx);
                     }))),
@@ -4487,6 +4742,398 @@ impl MainView {
                                     .child(section(l.shortcuts_group_editing(), editing_rows)),
                             )
                             .child(section(l.shortcuts_group_preview(), preview_rows)),
+                    ),
+            )
+    }
+
+    fn render_update_modal(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let l = self.lang;
+        let open_url_focused = self.update_open_url_focus.is_focused(window);
+        let close_focused = self.update_close_focus.is_focused(window);
+        let has_update = self.available_update.is_some();
+
+        let status_body = if self.is_checking_updates {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(l.update_modal_checking()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(l.update_modal_current_version(updater::CURRENT_VERSION)),
+                )
+        } else if let Some(info) = &self.available_update {
+            let notes = info.release_notes.trim().to_string();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.accent)
+                        .child(l.update_modal_available_heading()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .text_size(px(11.0))
+                        .child(
+                            div()
+                                .text_color(t.text_secondary)
+                                .child(l.update_modal_current_version(updater::CURRENT_VERSION)),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.accent)
+                                .child(l.update_modal_latest_version(&info.version)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_secondary)
+                        .child(l.update_modal_zip_note()),
+                )
+                .when(!notes.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(l.update_modal_release_notes()),
+                            )
+                            .child(
+                                div()
+                                    .id("update-release-notes-scroll")
+                                    .max_h(px(140.0))
+                                    .overflow_y_scroll()
+                                    .p(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.card_bg)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_secondary)
+                                    .child(notes),
+                            ),
+                    )
+                })
+        } else if let Some(err) = &self.update_check_error {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.danger)
+                        .child(err.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(l.update_modal_current_version(updater::CURRENT_VERSION)),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.success)
+                        .child(l.update_modal_uptodate_heading()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_secondary)
+                        .child(l.update_modal_current_version(updater::CURRENT_VERSION)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(l.update_modal_zip_note()),
+                )
+        };
+
+        let close_label = if has_update {
+            l.btn_update_later()
+        } else {
+            l.btn_close()
+        };
+
+        div()
+            .id("update-modal-backdrop")
+            .key_context("PdfModal")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(t.overlay_bg)
+            .p(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_update_modal(window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .w(px(500.0))
+                    .max_w_full()
+                    .max_h_full()
+                    .rounded(px(10.0))
+                    .bg(t.panel_bg)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .min_h(px(46.0))
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .bg(t.bar_bg)
+                            .border_b_1()
+                            .border_color(t.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(l.update_modal_title()),
+                            )
+                            .child(
+                                div()
+                                    .id("update-modal-x")
+                                    .min_h(px(28.0))
+                                    .min_w(px(28.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(13.0))
+                                    .text_color(t.text_secondary)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(t.card_hover).text_color(t.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_update_modal(window, cx);
+                                    }))
+                                    .child("×"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(px(16.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(status_body)
+                            .child(
+                                div()
+                                    .id("update-auto-check-toggle")
+                                    .px(px(10.0))
+                                    .py(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.card_bg)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(t.card_hover).border_color(t.border_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_auto_check_updates(cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(16.0))
+                                            .h(px(16.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(if self.auto_check_updates {
+                                                t.accent
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .bg(if self.auto_check_updates {
+                                                t.accent
+                                            } else {
+                                                t.bg
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(t.accent_text)
+                                            .child(if self.auto_check_updates { "✓" } else { "" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_primary)
+                                            .child(l.update_modal_auto_check()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .bg(t.bar_bg)
+                            .border_t_1()
+                            .border_color(t.border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child({
+                                let enabled = !self.is_checking_updates;
+                                let mut btn = div()
+                                    .id("update-modal-recheck")
+                                    .min_h(px(30.0))
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.card_bg)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if enabled {
+                                        t.text_primary
+                                    } else {
+                                        t.text_muted
+                                    })
+                                    .whitespace_nowrap();
+                                if enabled {
+                                    btn = btn
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(t.card_hover).border_color(t.border_hover)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.start_update_check(true, cx);
+                                        }));
+                                } else {
+                                    btn = btn.opacity(0.5);
+                                }
+                                btn.child(l.btn_recheck_updates())
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("update-modal-open-download")
+                                            .track_focus(&self.update_open_url_focus)
+                                            .min_h(px(30.0))
+                                            .px(px(12.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(t.accent)
+                                            .when(open_url_focused, |el| {
+                                                el.border_2().border_color(t.text_primary)
+                                            })
+                                            .when(!open_url_focused, |el| {
+                                                el.border_1().border_color(t.accent)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.accent_text)
+                                            .whitespace_nowrap()
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(t.accent_hover).border_color(t.accent_hover)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_update_download_page(cx);
+                                            }))
+                                            .child(l.btn_open_download_page()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("update-modal-close")
+                                            .track_focus(&self.update_close_focus)
+                                            .min_h(px(30.0))
+                                            .px(px(12.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(t.card_bg)
+                                            .when(close_focused, |el| {
+                                                el.border_2().border_color(t.accent)
+                                            })
+                                            .when(!close_focused, |el| {
+                                                el.border_1().border_color(t.border_subtle)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .whitespace_nowrap()
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(t.card_hover).border_color(t.border_hover)
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_update_modal(window, cx);
+                                            }))
+                                            .child(close_label),
+                                    ),
+                            ),
                     ),
             )
     }
@@ -8445,6 +9092,10 @@ impl Render for MainView {
 
         if self.is_shortcuts_modal_open {
             root = root.child(self.render_shortcuts_modal(window, cx));
+        }
+
+        if self.is_update_modal_open {
+            root = root.child(self.render_update_modal(window, cx));
         }
 
         if self.is_command_palette_open {

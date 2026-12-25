@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::page_range::PageRangeError;
 use crate::pdf::error::WorkerError;
+use crate::updater::UpdateError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Language {
@@ -316,6 +317,33 @@ struct LocaleStrings {
     tip_command_palette: String,
     placeholder_command_palette: String,
     palette_empty: String,
+    btn_check_updates: String,
+    tip_check_updates: String,
+    tip_update_available: String,
+    update_badge_label: String,
+    update_modal_title: String,
+    update_modal_available_heading: String,
+    update_modal_uptodate_heading: String,
+    update_modal_checking: String,
+    update_modal_current_version: String,
+    update_modal_latest_version: String,
+    update_modal_zip_note: String,
+    update_modal_release_notes: String,
+    update_modal_auto_check: String,
+    btn_open_download_page: String,
+    btn_update_later: String,
+    btn_recheck_updates: String,
+    cmd_toggle_auto_update_on: String,
+    cmd_toggle_auto_update_off: String,
+    toast_update_available: String,
+    toast_update_uptodate: String,
+    toast_auto_update_on: String,
+    toast_auto_update_off: String,
+    err_update_rate_limited: String,
+    err_update_http_status: String,
+    err_update_network: String,
+    err_update_parse: String,
+    err_update_open_browser: String,
 }
 
 const RAW_JA: &str = include_str!("../locales/ja.json");
@@ -1586,6 +1614,124 @@ impl Language {
                 .replace("{page_count}", &page_count.to_string()),
         }
     }
+
+    pub fn btn_check_updates(self) -> &'static str {
+        &self.strings().btn_check_updates
+    }
+
+    pub fn tip_check_updates(self) -> &'static str {
+        &self.strings().tip_check_updates
+    }
+
+    pub fn tip_update_available(self, version: &str) -> String {
+        self.strings()
+            .tip_update_available
+            .replace("{version}", version)
+    }
+
+    pub fn update_badge_label(self, version: &str) -> String {
+        self.strings()
+            .update_badge_label
+            .replace("{version}", version)
+    }
+
+    pub fn update_modal_title(self) -> &'static str {
+        &self.strings().update_modal_title
+    }
+
+    pub fn update_modal_available_heading(self) -> &'static str {
+        &self.strings().update_modal_available_heading
+    }
+
+    pub fn update_modal_uptodate_heading(self) -> &'static str {
+        &self.strings().update_modal_uptodate_heading
+    }
+
+    pub fn update_modal_checking(self) -> &'static str {
+        &self.strings().update_modal_checking
+    }
+
+    pub fn update_modal_current_version(self, version: &str) -> String {
+        self.strings()
+            .update_modal_current_version
+            .replace("{version}", version)
+    }
+
+    pub fn update_modal_latest_version(self, version: &str) -> String {
+        self.strings()
+            .update_modal_latest_version
+            .replace("{version}", version)
+    }
+
+    pub fn update_modal_zip_note(self) -> &'static str {
+        &self.strings().update_modal_zip_note
+    }
+
+    pub fn update_modal_release_notes(self) -> &'static str {
+        &self.strings().update_modal_release_notes
+    }
+
+    pub fn update_modal_auto_check(self) -> &'static str {
+        &self.strings().update_modal_auto_check
+    }
+
+    pub fn btn_open_download_page(self) -> &'static str {
+        &self.strings().btn_open_download_page
+    }
+
+    pub fn btn_update_later(self) -> &'static str {
+        &self.strings().btn_update_later
+    }
+
+    pub fn btn_recheck_updates(self) -> &'static str {
+        &self.strings().btn_recheck_updates
+    }
+
+    pub fn cmd_toggle_auto_update_on(self) -> &'static str {
+        &self.strings().cmd_toggle_auto_update_on
+    }
+
+    pub fn cmd_toggle_auto_update_off(self) -> &'static str {
+        &self.strings().cmd_toggle_auto_update_off
+    }
+
+    pub fn toast_update_available(self, version: &str) -> String {
+        self.strings()
+            .toast_update_available
+            .replace("{version}", version)
+    }
+
+    pub fn toast_update_uptodate(self, version: &str) -> String {
+        self.strings()
+            .toast_update_uptodate
+            .replace("{version}", version)
+    }
+
+    pub fn toast_auto_update_on(self) -> &'static str {
+        &self.strings().toast_auto_update_on
+    }
+
+    pub fn toast_auto_update_off(self) -> &'static str {
+        &self.strings().toast_auto_update_off
+    }
+
+    pub fn err_update_open_browser(self, detail: &str) -> String {
+        self.strings()
+            .err_update_open_browser
+            .replace("{detail}", detail)
+    }
+
+    pub fn format_update_error(self, error: &UpdateError) -> String {
+        let s = self.strings();
+        match error {
+            UpdateError::RateLimited => s.err_update_rate_limited.clone(),
+            UpdateError::HttpStatus(code) => {
+                s.err_update_http_status.replace("{code}", &code.to_string())
+            }
+            UpdateError::Network(detail) => s.err_update_network.replace("{detail}", detail),
+            UpdateError::Parse(detail) => s.err_update_parse.replace("{detail}", detail),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1892,6 +2038,35 @@ mod tests {
                 assert!(
                     !rendered.trim().is_empty(),
                     "empty page range error for {lang:?} / {err:?}"
+                );
+                assert!(
+                    !rendered.contains('{') && !rendered.contains('}'),
+                    "unreplaced placeholder in {lang:?} / {err:?}: {rendered}"
+                );
+                if matches!(lang, Language::En | Language::Es | Language::Th) {
+                    assert!(
+                        !contains_kana(&rendered),
+                        "kana leaked in {lang:?} / {err:?}: {rendered}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_update_errors_render_cleanly_in_all_languages() {
+        let errors = [
+            UpdateError::RateLimited,
+            UpdateError::HttpStatus(502),
+            UpdateError::Network("timeout".into()),
+            UpdateError::Parse("invalid json".into()),
+        ];
+        for &lang in Language::ALL {
+            for err in &errors {
+                let rendered = lang.format_update_error(err);
+                assert!(
+                    !rendered.trim().is_empty(),
+                    "empty update error for {lang:?} / {err:?}"
                 );
                 assert!(
                     !rendered.contains('{') && !rendered.contains('}'),
