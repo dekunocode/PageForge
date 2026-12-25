@@ -4270,56 +4270,77 @@ impl MainView {
                     .child(self.top_bar_button("btn-theme", theme_icon, theme_tip, None, can_chrome, false, cx.listener(|this, _, _, cx| this.toggle_theme(cx))))
                     .child(self.top_bar_button("btn-command-palette", "⚡", l.tip_command_palette(), Some("Ctrl+K"), self.can_open_command_palette(), false, cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))))
                     .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.is_update_modal_open && !self.is_command_palette_open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
-                    .when_some(self.available_update.clone(), |el, info| {
-                        let badge_label = l.update_badge_label(&info.version);
-                        let badge_tip = l.tip_update_available(&info.version);
-                        let mut badge = div()
-                            .id("btn-update-badge")
-                            .min_h(px(28.0))
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(14.0))
-                            .bg(t.accent_soft)
-                            .border_1()
-                            .border_color(t.accent)
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.accent)
-                            .whitespace_nowrap()
-                            .tooltip(build_tooltip(badge_tip, None, t, l.ui_font()));
-                        if can_chrome {
-                            badge = badge
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(t.accent).text_color(t.accent_text))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_update_modal(false, window, cx);
-                                }));
-                        } else {
-                            badge = badge.opacity(0.45);
-                        }
-                        el.child(badge.child(badge_label))
-                    })
-                    .when(self.available_update.is_none(), |el| {
-                        el.child(self.top_bar_button(
-                            "btn-check-updates",
-                            "↻",
-                            l.tip_check_updates(),
-                            None,
-                            can_chrome,
-                            false,
-                            cx.listener(|this, _, window, cx| {
-                                this.open_update_modal(true, window, cx);
-                            }),
-                        ))
-                    })
+                    .child(self.render_update_top_bar_button(can_chrome, cx))
                     .child(self.top_bar_button("btn-language", l.code(), l.tip_language(), None, can_chrome, false, cx.listener(|this, _, _, cx| {
                         this.toggle_lang_menu(cx);
                     }))),
             )
+    }
+
+    fn render_update_top_bar_button(
+        &self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = self.theme;
+        let l = self.lang;
+        let has_update = self.available_update.is_some();
+        let tooltip_text = match &self.available_update {
+            Some(info) => l.tip_update_available(&info.version),
+            None => l.tip_check_updates().to_string(),
+        };
+        let text_color = if !enabled {
+            t.text_muted
+        } else if has_update {
+            t.accent
+        } else {
+            t.text_primary
+        };
+
+        let mut el = div()
+            .id("btn-check-updates")
+            .relative()
+            .min_h(px(30.0))
+            .min_w(px(28.0))
+            .px(px(7.0))
+            .py(px(4.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(t.bar_bg)
+            .bg(t.bar_bg)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_color)
+            .whitespace_nowrap()
+            .tooltip(build_tooltip(tooltip_text, None, t, l.ui_font()));
+
+        if enabled {
+            el = el
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.card_hover).border_color(t.border))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_update_modal(!has_update, window, cx);
+                }));
+        } else {
+            el = el.opacity(0.45);
+        }
+
+        el.child("↻").when(has_update, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .right(px(4.0))
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(t.accent),
+            )
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

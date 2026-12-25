@@ -1629,6 +1629,7 @@ impl Language {
             .replace("{version}", version)
     }
 
+    #[allow(dead_code)]
     pub fn update_badge_label(self, version: &str) -> String {
         self.strings()
             .update_badge_label
