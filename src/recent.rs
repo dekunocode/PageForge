@@ -227,20 +227,24 @@ impl RecentFilesStore {
         self.save(&settings);
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn load_auto_check_updates(&self) -> bool {
         self.load_settings().auto_check_updates
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn save_auto_check_updates(&self, enabled: bool) {
         let mut settings = self.load_settings();
         settings.auto_check_updates = enabled;
         self.save(&settings);
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn load_last_update_check_epoch(&self) -> u64 {
         self.load_settings().last_update_check_epoch
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn save_last_update_check_epoch(&self, epoch: u64) {
         let mut settings = self.load_settings();
         settings.last_update_check_epoch = epoch;

@@ -11,6 +11,9 @@ readme = "README.md"
 keywords = ["pdf", "gui", "gpui", "windows", "pdfium"]
 categories = ["gui", "multimedia::images"]
 
+[features]
+offline = []
+
 [dependencies]
 async-channel = "2.5"
 chrono = { version = "0.4", features = ["serde"] }

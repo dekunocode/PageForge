@@ -10,6 +10,7 @@ mod safe_io;
 mod sample_pdf;
 mod sendto;
 mod ui;
+#[cfg(not(feature = "offline"))]
 mod updater;
 mod win32;
 

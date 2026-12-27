@@ -39,6 +39,7 @@ use crate::ui::command_palette::{
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::{Theme, ThemeMode};
+#[cfg(not(feature = "offline"))]
 use crate::updater::{self, CheckOutcome, UpdateInfo};
 use crate::win32::{
     HwndHandle, apply_window_icon, confirm_dialog_async, extract_hwnd, open_in_explorer_async,
@@ -200,7 +201,9 @@ enum CommandId {
     ToggleTheme,
     SwitchLanguage(Language),
     ToggleSendTo,
+    #[cfg(not(feature = "offline"))]
     CheckUpdates,
+    #[cfg(not(feature = "offline"))]
     ToggleAutoUpdate,
     ShowShortcuts,
     NewWorkspace,
@@ -353,10 +356,15 @@ pub struct MainView {
     is_settings_menu_open: bool,
     sendto_registered: bool,
     is_shortcuts_modal_open: bool,
+    #[cfg(not(feature = "offline"))]
     is_update_modal_open: bool,
+    #[cfg(not(feature = "offline"))]
     auto_check_updates: bool,
+    #[cfg(not(feature = "offline"))]
     is_checking_updates: bool,
+    #[cfg(not(feature = "offline"))]
     available_update: Option<UpdateInfo>,
+    #[cfg(not(feature = "offline"))]
     update_check_error: Option<String>,
     is_source_pane_collapsed: bool,
     is_inspector_collapsed: bool,
@@ -408,7 +416,9 @@ pub struct MainView {
     text_save_focus: FocusHandle,
     text_close_focus: FocusHandle,
     shortcuts_close_focus: FocusHandle,
+    #[cfg(not(feature = "offline"))]
     update_open_url_focus: FocusHandle,
+    #[cfg(not(feature = "offline"))]
     update_close_focus: FocusHandle,
 
     is_busy: bool,
@@ -475,6 +485,7 @@ impl MainView {
         let recent_files = recent_store.load();
         let initial_zoom = recent_store.load_page_zoom();
         let last_directory = recent_store.load_last_directory();
+        #[cfg(not(feature = "offline"))]
         let auto_check_updates = recent_store.load_auto_check_updates();
 
         let range_input = cx.new(|cx| {
@@ -670,7 +681,9 @@ impl MainView {
         let text_save_focus = cx.focus_handle();
         let text_close_focus = cx.focus_handle();
         let shortcuts_close_focus = cx.focus_handle();
+        #[cfg(not(feature = "offline"))]
         let update_open_url_focus = cx.focus_handle();
+        #[cfg(not(feature = "offline"))]
         let update_close_focus = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
@@ -696,10 +709,15 @@ impl MainView {
             is_settings_menu_open: false,
             sendto_registered,
             is_shortcuts_modal_open: false,
+            #[cfg(not(feature = "offline"))]
             is_update_modal_open: false,
+            #[cfg(not(feature = "offline"))]
             auto_check_updates,
+            #[cfg(not(feature = "offline"))]
             is_checking_updates: false,
+            #[cfg(not(feature = "offline"))]
             available_update: None,
+            #[cfg(not(feature = "offline"))]
             update_check_error: None,
             is_source_pane_collapsed: false,
             is_inspector_collapsed: false,
@@ -741,7 +759,9 @@ impl MainView {
             text_save_focus,
             text_close_focus,
             shortcuts_close_focus,
+            #[cfg(not(feature = "offline"))]
             update_open_url_focus,
+            #[cfg(not(feature = "offline"))]
             update_close_focus,
             is_busy: false,
             is_cancelling: false,
@@ -781,13 +801,16 @@ impl MainView {
             view.start_load_files(startup_paths, true, cx);
         }
 
-        let last_update_epoch = view.recent_store.load_last_update_check_epoch();
-        if updater::should_auto_check(
-            view.auto_check_updates,
-            last_update_epoch,
-            updater::current_epoch_secs(),
-        ) {
-            view.start_update_check(false, cx);
+        #[cfg(not(feature = "offline"))]
+        {
+            let last_update_epoch = view.recent_store.load_last_update_check_epoch();
+            if updater::should_auto_check(
+                view.auto_check_updates,
+                last_update_epoch,
+                updater::current_epoch_secs(),
+            ) {
+                view.start_update_check(false, cx);
+            }
         }
 
         view
@@ -957,12 +980,22 @@ impl MainView {
         });
     }
 
+    #[cfg(not(feature = "offline"))]
+    fn update_modal_open(&self) -> bool {
+        self.is_update_modal_open
+    }
+
+    #[cfg(feature = "offline")]
+    fn update_modal_open(&self) -> bool {
+        false
+    }
+
     fn toggle_shortcuts_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy
             || self.is_dialog_open
             || self.password_prompt.is_some()
             || self.extracted_text_modal.is_some()
-            || self.is_update_modal_open
+            || self.update_modal_open()
         {
             return;
         }
@@ -987,6 +1020,7 @@ impl MainView {
         }
     }
 
+    #[cfg(not(feature = "offline"))]
     fn open_update_modal(
         &mut self,
         run_check: bool,
@@ -1021,6 +1055,7 @@ impl MainView {
         }
     }
 
+    #[cfg(not(feature = "offline"))]
     fn close_update_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_update_modal_open {
             self.is_update_modal_open = false;
@@ -1029,6 +1064,7 @@ impl MainView {
         }
     }
 
+    #[cfg(not(feature = "offline"))]
     fn toggle_auto_check_updates(&mut self, cx: &mut Context<Self>) {
         self.auto_check_updates = !self.auto_check_updates;
         self.recent_store
@@ -1041,6 +1077,7 @@ impl MainView {
         self.show_info_toast(msg, cx);
     }
 
+    #[cfg(not(feature = "offline"))]
     fn open_update_download_page(&mut self, cx: &mut Context<Self>) {
         if let Err(detail) = updater::open_download_page() {
             let msg = self.lang.err_update_open_browser(&detail);
@@ -1048,6 +1085,7 @@ impl MainView {
         }
     }
 
+    #[cfg(not(feature = "offline"))]
     fn start_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.is_checking_updates {
             return;
@@ -1329,17 +1367,18 @@ impl MainView {
         if self.is_shortcuts_modal_open {
             window.focus(&self.shortcuts_close_focus, cx);
             cx.notify();
-            return;
-        }
-        if self.is_update_modal_open {
-            let order = [
-                self.update_open_url_focus.clone(),
-                self.update_close_focus.clone(),
-            ];
-            let cur = order.iter().position(|h| h.is_focused(window)).unwrap_or(0);
-            let next = (cur as isize + delta).rem_euclid(order.len() as isize) as usize;
-            window.focus(&order[next], cx);
-            cx.notify();
+        } else {
+            #[cfg(not(feature = "offline"))]
+            if self.is_update_modal_open {
+                let order = [
+                    self.update_open_url_focus.clone(),
+                    self.update_close_focus.clone(),
+                ];
+                let cur = order.iter().position(|h| h.is_focused(window)).unwrap_or(0);
+                let next = (cur as isize + delta).rem_euclid(order.len() as isize) as usize;
+                window.focus(&order[next], cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1366,13 +1405,14 @@ impl MainView {
         }
         if self.is_shortcuts_modal_open {
             self.close_shortcuts_modal(window, cx);
-            return;
-        }
-        if self.is_update_modal_open {
-            if self.update_open_url_focus.is_focused(window) {
-                self.open_update_download_page(cx);
-            } else if self.update_close_focus.is_focused(window) {
-                self.close_update_modal(window, cx);
+        } else {
+            #[cfg(not(feature = "offline"))]
+            if self.is_update_modal_open {
+                if self.update_open_url_focus.is_focused(window) {
+                    self.open_update_download_page(cx);
+                } else if self.update_close_focus.is_focused(window) {
+                    self.close_update_modal(window, cx);
+                }
             }
         }
     }
@@ -1384,7 +1424,8 @@ impl MainView {
             self.close_extracted_text_modal(window, cx);
         } else if self.is_shortcuts_modal_open {
             self.close_shortcuts_modal(window, cx);
-        } else if self.is_update_modal_open {
+        } else if self.update_modal_open() {
+            #[cfg(not(feature = "offline"))]
             self.close_update_modal(window, cx);
         }
     }
@@ -1470,7 +1511,7 @@ impl MainView {
             || self.password_prompt.is_some()
             || self.extracted_text_modal.is_some()
             || self.is_shortcuts_modal_open
-            || self.is_update_modal_open
+            || self.update_modal_open()
             || self.palette.open
     }
 
@@ -2821,6 +2862,7 @@ impl MainView {
             self.close_shortcuts_modal(window, cx);
             return;
         }
+        #[cfg(not(feature = "offline"))]
         if self.is_update_modal_open {
             self.close_update_modal(window, cx);
             return;
@@ -3821,7 +3863,7 @@ impl MainView {
             && self.password_prompt.is_none()
             && self.extracted_text_modal.is_none()
             && !self.is_shortcuts_modal_open
-            && !self.is_update_modal_open
+            && !self.update_modal_open()
             && self.preview.is_none()
     }
 
@@ -4112,6 +4154,7 @@ impl MainView {
                 enabled: true,
             });
         }
+        #[cfg(not(feature = "offline"))]
         items.push(PaletteItem {
             action: CommandId::CheckUpdates,
             title: l.btn_check_updates().to_string(),
@@ -4120,6 +4163,7 @@ impl MainView {
             keywords: "update check version release download 更新 確認".into(),
             enabled: true,
         });
+        #[cfg(not(feature = "offline"))]
         items.push(PaletteItem {
             action: CommandId::ToggleAutoUpdate,
             title: if self.auto_check_updates {
@@ -4210,7 +4254,9 @@ impl MainView {
             CommandId::ToggleTheme => self.toggle_theme(cx),
             CommandId::SwitchLanguage(lang) => self.switch_language(lang, window, cx),
             CommandId::ToggleSendTo => self.toggle_sendto(cx),
+            #[cfg(not(feature = "offline"))]
             CommandId::CheckUpdates => self.open_update_modal(true, window, cx),
+            #[cfg(not(feature = "offline"))]
             CommandId::ToggleAutoUpdate => self.toggle_auto_check_updates(cx),
             CommandId::ShowShortcuts => self.toggle_shortcuts_modal(window, cx),
             CommandId::NewWorkspace => self.new_workspace(cx),
@@ -4427,14 +4473,24 @@ impl MainView {
                     .child(self.top_bar_button("btn-theme", theme_icon, theme_tip, None, can_chrome, false, cx.listener(|this, _, _, cx| this.toggle_theme(cx))))
                     .child(self.top_bar_button("btn-command-palette", ">_", l.tip_command_palette(), Some("Ctrl+K"), self.can_open_command_palette(), false, cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))))
                     .child(self.top_bar_button("btn-settings", "⚙", l.tip_settings(), None, can_chrome, false, cx.listener(|this, _, _, cx| this.toggle_settings_menu(cx))))
-                    .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.is_update_modal_open && !self.palette.open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
-                    .child(self.render_update_top_bar_button(can_chrome, cx))
+                    .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.update_modal_open() && !self.palette.open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
+                    .when(cfg!(not(feature = "offline")), |el| {
+                        #[cfg(not(feature = "offline"))]
+                        {
+                            el.child(self.render_update_top_bar_button(can_chrome, cx))
+                        }
+                        #[cfg(feature = "offline")]
+                        {
+                            el
+                        }
+                    })
                     .child(self.top_bar_button("btn-language", l.code(), l.tip_language(), None, can_chrome, false, cx.listener(|this, _, _, cx| {
                         this.toggle_lang_menu(cx);
                     }))),
             )
     }
 
+    #[cfg(not(feature = "offline"))]
     fn render_update_top_bar_button(
         &self,
         enabled: bool,
@@ -4925,6 +4981,7 @@ impl MainView {
             )
     }
 
+    #[cfg(not(feature = "offline"))]
     fn render_update_modal(
         &self,
         window: &Window,
@@ -5430,6 +5487,7 @@ impl MainView {
         let t = self.theme;
         let l = self.lang;
         let is_registered = self.sendto_registered;
+        #[cfg(not(feature = "offline"))]
         let auto_update = self.auto_check_updates;
 
         div()
@@ -5587,53 +5645,62 @@ impl MainView {
                             ),
                     )
                     // Auto-update toggle row
-                    .child(
-                        div()
-                            .id("settings-auto-update-row")
-                            .px(px(8.0))
-                            .py(px(7.0))
-                            .rounded(px(6.0))
-                            .bg(t.card_bg)
-                            .border_1()
-                            .border_color(t.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(t.card_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_auto_check_updates(cx);
-                            }))
-                            .child(
+                    .when(cfg!(not(feature = "offline")), |el| {
+                        #[cfg(not(feature = "offline"))]
+                        {
+                            el.child(
                                 div()
-                                    .flex_shrink_0()
-                                    .w(px(15.0))
-                                    .h(px(15.0))
-                                    .rounded(px(3.0))
+                                    .id("settings-auto-update-row")
+                                    .px(px(8.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(t.card_bg)
                                     .border_1()
-                                    .border_color(if auto_update {
-                                        t.accent
-                                    } else {
-                                        t.border_subtle
-                                    })
-                                    .bg(if auto_update { t.accent } else { t.bg })
+                                    .border_color(t.border)
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(t.accent_text)
-                                    .when(auto_update, |el| el.child("✓")),
+                                    .gap(px(8.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(t.card_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_auto_check_updates(cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(px(15.0))
+                                            .h(px(15.0))
+                                            .rounded(px(3.0))
+                                            .border_1()
+                                            .border_color(if auto_update {
+                                                t.accent
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .bg(if auto_update { t.accent } else { t.bg })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(t.accent_text)
+                                            .when(auto_update, |el| el.child("✓")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_secondary)
+                                            .child(l.update_modal_auto_check()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.0))
-                                    .text_color(t.text_secondary)
-                                    .child(l.update_modal_auto_check()),
-                            ),
-                    ),
+                        }
+                        #[cfg(feature = "offline")]
+                        {
+                            el
+                        }
+                    }),
             )
     }
 
@@ -10084,6 +10151,7 @@ impl Render for MainView {
             root = root.child(self.render_shortcuts_modal(window, cx));
         }
 
+        #[cfg(not(feature = "offline"))]
         if self.is_update_modal_open {
             root = root.child(self.render_update_modal(window, cx));
         }

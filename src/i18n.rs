@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::page_range::PageRangeError;
 use crate::pdf::error::WorkerError;
+#[cfg(not(feature = "offline"))]
 use crate::updater::UpdateError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -339,9 +340,13 @@ struct LocaleStrings {
     toast_update_uptodate: String,
     toast_auto_update_on: String,
     toast_auto_update_off: String,
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     err_update_rate_limited: String,
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     err_update_http_status: String,
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     err_update_network: String,
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     err_update_parse: String,
     err_update_open_browser: String,
     btn_try_sample: String,
@@ -1654,14 +1659,17 @@ impl Language {
         }
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn btn_check_updates(self) -> &'static str {
         &self.strings().btn_check_updates
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn tip_check_updates(self) -> &'static str {
         &self.strings().tip_check_updates
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn tip_update_available(self, version: &str) -> String {
         self.strings()
             .tip_update_available
@@ -1675,92 +1683,112 @@ impl Language {
             .replace("{version}", version)
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_title(self) -> &'static str {
         &self.strings().update_modal_title
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_available_heading(self) -> &'static str {
         &self.strings().update_modal_available_heading
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_uptodate_heading(self) -> &'static str {
         &self.strings().update_modal_uptodate_heading
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_checking(self) -> &'static str {
         &self.strings().update_modal_checking
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_current_version(self, version: &str) -> String {
         self.strings()
             .update_modal_current_version
             .replace("{version}", version)
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_latest_version(self, version: &str) -> String {
         self.strings()
             .update_modal_latest_version
             .replace("{version}", version)
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_zip_note(self) -> &'static str {
         &self.strings().update_modal_zip_note
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_release_notes(self) -> &'static str {
         &self.strings().update_modal_release_notes
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn update_modal_auto_check(self) -> &'static str {
         &self.strings().update_modal_auto_check
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn btn_open_download_page(self) -> &'static str {
         &self.strings().btn_open_download_page
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn btn_update_later(self) -> &'static str {
         &self.strings().btn_update_later
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn btn_recheck_updates(self) -> &'static str {
         &self.strings().btn_recheck_updates
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn cmd_toggle_auto_update_on(self) -> &'static str {
         &self.strings().cmd_toggle_auto_update_on
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn cmd_toggle_auto_update_off(self) -> &'static str {
         &self.strings().cmd_toggle_auto_update_off
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn toast_update_available(self, version: &str) -> String {
         self.strings()
             .toast_update_available
             .replace("{version}", version)
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn toast_update_uptodate(self, version: &str) -> String {
         self.strings()
             .toast_update_uptodate
             .replace("{version}", version)
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn toast_auto_update_on(self) -> &'static str {
         &self.strings().toast_auto_update_on
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn toast_auto_update_off(self) -> &'static str {
         &self.strings().toast_auto_update_off
     }
 
+    #[cfg_attr(feature = "offline", allow(dead_code))]
     pub fn err_update_open_browser(self, detail: &str) -> String {
         self.strings()
             .err_update_open_browser
             .replace("{detail}", detail)
     }
 
+    #[cfg(not(feature = "offline"))]
     pub fn format_update_error(self, error: &UpdateError) -> String {
         let s = self.strings();
         match error {
@@ -2269,6 +2297,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "offline"))]
     #[test]
     fn all_update_errors_render_cleanly_in_all_languages() {
         let errors = [
