@@ -2,10 +2,13 @@
 
 mod i18n;
 mod model;
+mod page_analysis;
 mod page_range;
 mod pdf;
 mod recent;
 mod safe_io;
+mod sample_pdf;
+mod sendto;
 mod ui;
 mod updater;
 mod win32;
@@ -24,6 +27,7 @@ use crate::recent::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, RecentFilesStore, StoredWindowBounds,
     resolve_window_bounds,
 };
+use crate::ui::command_palette;
 use crate::ui::main_view::{MainView, register_workspace_key_bindings};
 use crate::ui::text_input;
 use crate::win32::{confirm_dialog_async, extract_hwnd};
@@ -68,6 +72,7 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         text_input::register_key_bindings(cx);
+        command_palette::register_key_bindings(cx);
         register_workspace_key_bindings(cx);
 
         let display_rects: Vec<(f32, f32, f32, f32)> = cx

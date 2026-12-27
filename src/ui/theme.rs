@@ -28,6 +28,7 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
+    pub is_dark: bool,
     pub bg: Hsla,
     pub bar_bg: Hsla,
     pub panel_bg: Hsla,
@@ -58,6 +59,7 @@ pub struct Theme {
 impl Theme {
     pub fn dark() -> Self {
         Self {
+            is_dark: true,
             bg: rgb(0x17181a).into(),
             bar_bg: rgb(0x191a1d).into(),
             panel_bg: rgb(0x1c1d20).into(),
@@ -96,6 +98,7 @@ impl Theme {
     /// WCAG AA (4.5:1 以上) の文字・ボタン・警告コントラストを確保したライトテーマ。
     pub fn light() -> Self {
         Self {
+            is_dark: false,
             bg: rgb(0xf1f5f9).into(),
             bar_bg: rgb(0xe2e8f0).into(),
             panel_bg: rgb(0xf8fafc).into(),

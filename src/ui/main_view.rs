@@ -20,15 +20,22 @@ use crate::model::{
     EditablePage, ExtractedPageText, PageSpec, RawThumbnail, RecentPdfItem, RevisionHistory,
     SourceFileItem, adjust_anchor_after_remove, build_split_output_path, clamp_menu_origin,
     compute_grid_columns, compute_scaled_preview_size, duplicate_selected_pages,
-    filter_command_indices, find_matching_page_indices, insert_pages_at, move_grid_index_vertical,
-    normalize_rotation, partition_pages_by_split_ids, reorder_items_by_indices,
-    resync_pages_after_overwrite, reverse_pages_order,
+    find_matching_page_indices, insert_pages_at, move_grid_index_vertical, normalize_rotation,
+    partition_pages_by_split_ids, reorder_items_by_indices, resync_pages_after_overwrite,
+    reverse_pages_order,
 };
+use crate::page_analysis::{PageAnalysisInput, PageInspection, inspect_pages};
 use crate::page_range::parse_page_range;
 use crate::pdf::document::ProgressPhase;
 use crate::pdf::worker::{PasswordResponse, PdfWorker, WorkerCommand, WorkerEvent};
 use crate::recent::{
     RecentFilesStore, is_path_in_sources, normalize_path_key, strip_verbatim_prefix,
+};
+use crate::sample_pdf;
+use crate::sendto;
+use crate::ui::command_palette::{
+    CommandPaletteState, PaletteItem, PaletteLabels, PaletteSelectNext, PaletteSelectPrev,
+    filter_items, keycap, render_command_palette,
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::{Theme, ThemeMode};
@@ -77,8 +84,6 @@ actions!(
         PreviewNextPage,
         ToggleSearchBar,
         ToggleCommandPalette,
-        PalettePrevItem,
-        PaletteNextItem,
         ToggleShortcutsModal,
         ModalTabNext,
         ModalTabPrev,
@@ -102,9 +107,7 @@ pub fn register_workspace_key_bindings(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAllPages, ctx),
         KeyBinding::new("ctrl-f", ToggleSearchBar, ctx),
         KeyBinding::new("ctrl-k", ToggleCommandPalette, ctx),
-        KeyBinding::new("ctrl-k", ToggleCommandPalette, Some("PdfCommandPalette")),
-        KeyBinding::new("up", PalettePrevItem, Some("PdfCommandPalette")),
-        KeyBinding::new("down", PaletteNextItem, Some("PdfCommandPalette")),
+        KeyBinding::new("ctrl-k", ToggleCommandPalette, Some("CommandPalette")),
         KeyBinding::new("escape", ClearSelection, ctx),
         KeyBinding::new("left", SelectPrevPage, ctx),
         KeyBinding::new("right", SelectNextPage, ctx),
@@ -175,9 +178,12 @@ struct CardContextMenu {
 enum CommandId {
     OpenFiles,
     AddFiles,
+    TrySamplePdf,
     SavePdf,
     ExportSelected,
     ExportSplit,
+    DeleteBlankPages,
+    FixOrientationPages,
     ExtractText,
     ExtractImages,
     SearchText,
@@ -192,17 +198,12 @@ enum CommandId {
     Redo,
     ToggleInspector,
     ToggleTheme,
+    SwitchLanguage(Language),
+    ToggleSendTo,
     CheckUpdates,
     ToggleAutoUpdate,
     ShowShortcuts,
     NewWorkspace,
-}
-
-struct PaletteCommand {
-    id: CommandId,
-    label: String,
-    shortcut: Option<&'static str>,
-    keywords: &'static str,
 }
 
 struct DragPreviewView {
@@ -240,6 +241,7 @@ impl Render for TooltipView {
         let t = self.theme;
         div()
             .font(self.font.clone())
+            .max_w(px(440.0))
             .px(px(9.0))
             .py(px(5.0))
             .rounded(px(6.0))
@@ -252,12 +254,16 @@ impl Render for TooltipView {
             .gap(px(8.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_size(px(11.0))
                     .text_color(t.text_primary)
+                    .truncate()
                     .child(self.text.clone()),
             )
             .children(self.shortcut.clone().map(|sc| {
                 div()
+                    .flex_shrink_0()
                     .px(px(5.0))
                     .py(px(1.0))
                     .rounded(px(4.0))
@@ -344,6 +350,8 @@ pub struct MainView {
     is_lang_menu_open: bool,
     lang_menu_index: usize,
     is_recent_menu_open: bool,
+    is_settings_menu_open: bool,
+    sendto_registered: bool,
     is_shortcuts_modal_open: bool,
     is_update_modal_open: bool,
     auto_check_updates: bool,
@@ -417,18 +425,21 @@ pub struct MainView {
     drop_indicator: Option<DropIndicator>,
     external_drop_slot: Option<usize>,
     hovered_page_id: Option<u64>,
+    hovered_split_after_id: Option<u64>,
     card_context_menu: Option<CardContextMenu>,
     split_after_ids: HashSet<u64>,
+    page_inspections: HashMap<u64, PageInspection>,
+    analysis_generation: u64,
+    analysis_banner_dismissed: bool,
+    is_generating_sample: bool,
+    pending_sample_load: bool,
     is_search_bar_open: bool,
     search_input: Entity<TextInput>,
     page_text_cache: HashMap<(PathBuf, usize), String>,
     is_search_indexing: bool,
     search_index_id: u64,
     search_index_cancel: Option<Arc<AtomicBool>>,
-    is_command_palette_open: bool,
-    palette_input: Entity<TextInput>,
-    palette_selected_index: usize,
-    palette_scroll_handle: ScrollHandle,
+    palette: CommandPaletteState,
     is_external_drag_over: bool,
     pending_load_skipped: usize,
 
@@ -484,15 +495,13 @@ impl MainView {
                 cx,
             )
         });
-        let palette_input = cx.new(|cx| {
-            TextInput::new(
-                "command-palette-input",
-                initial_lang.placeholder_command_palette(),
-                false,
-                theme,
-                cx,
-            )
-        });
+        let palette = CommandPaletteState::new(
+            initial_lang.placeholder_command_palette(),
+            theme,
+            cx,
+        );
+        let palette_input = palette.input.clone();
+        let sendto_registered = sendto::is_registered();
         let output_password_input = cx.new(|cx| {
             let mut input = TextInput::new(
                 "output-password",
@@ -578,9 +587,8 @@ impl MainView {
                 TextInputEvent::FocusNext => this.step_palette_selection(1, cx),
                 TextInputEvent::FocusPrev => this.step_palette_selection(-1, cx),
                 TextInputEvent::Changed => {
-                    this.palette_selected_index = 0;
-                    this.palette_scroll_handle
-                        .set_offset(point(px(0.0), px(0.0)));
+                    this.palette.selected_index = 0;
+                    this.palette.scroll_handle.scroll_to_item(0);
                     cx.notify();
                 }
             },
@@ -685,6 +693,8 @@ impl MainView {
             is_lang_menu_open: false,
             lang_menu_index: initial_lang_idx,
             is_recent_menu_open: false,
+            is_settings_menu_open: false,
+            sendto_registered,
             is_shortcuts_modal_open: false,
             is_update_modal_open: false,
             auto_check_updates,
@@ -745,18 +755,21 @@ impl MainView {
             drop_indicator: None,
             external_drop_slot: None,
             hovered_page_id: None,
+            hovered_split_after_id: None,
             card_context_menu: None,
             split_after_ids: HashSet::new(),
+            page_inspections: HashMap::new(),
+            analysis_generation: 0,
+            analysis_banner_dismissed: false,
+            is_generating_sample: false,
+            pending_sample_load: false,
             is_search_bar_open: false,
             search_input,
             page_text_cache: HashMap::new(),
             is_search_indexing: false,
             search_index_id: 0,
             search_index_cancel: None,
-            is_command_palette_open: false,
-            palette_input,
-            palette_selected_index: 0,
-            palette_scroll_handle: ScrollHandle::new(),
+            palette,
             is_external_drag_over: false,
             pending_load_skipped: 0,
             worker,
@@ -795,9 +808,8 @@ impl MainView {
             .update(cx, |i, cx| i.set_placeholder(lang.placeholder_page_range(), cx));
         self.search_input
             .update(cx, |i, cx| i.set_placeholder(lang.placeholder_search(), cx));
-        self.palette_input.update(cx, |i, cx| {
-            i.set_placeholder(lang.placeholder_command_palette(), cx)
-        });
+        self.palette
+            .set_placeholder(lang.placeholder_command_palette(), cx);
         self.output_password_input.update(cx, |i, cx| {
             i.set_placeholder(lang.placeholder_output_password(), cx);
             i.set_mask_toggle_tips(
@@ -839,7 +851,7 @@ impl MainView {
         let theme = self.theme;
         self.range_input.update(cx, |i, cx| i.set_theme(theme, cx));
         self.search_input.update(cx, |i, cx| i.set_theme(theme, cx));
-        self.palette_input.update(cx, |i, cx| i.set_theme(theme, cx));
+        self.palette.set_theme(theme, cx);
         self.output_password_input
             .update(cx, |i, cx| i.set_theme(theme, cx));
         self.confirm_password_input
@@ -854,6 +866,7 @@ impl MainView {
             return;
         }
         self.is_recent_menu_open = false;
+        self.is_settings_menu_open = false;
         self.is_select_menu_open = false;
         self.is_lang_menu_open = !self.is_lang_menu_open;
         if self.is_lang_menu_open {
@@ -870,10 +883,78 @@ impl MainView {
             return;
         }
         self.is_lang_menu_open = false;
+        self.is_settings_menu_open = false;
         self.is_select_menu_open = false;
         self.reload_recent_files();
         self.is_recent_menu_open = !self.is_recent_menu_open;
         cx.notify();
+    }
+
+    fn toggle_settings_menu(&mut self, cx: &mut Context<Self>) {
+        if self.is_modal_blocking() || self.preview.is_some() {
+            return;
+        }
+        self.is_lang_menu_open = false;
+        self.is_recent_menu_open = false;
+        self.is_select_menu_open = false;
+        self.card_context_menu = None;
+        self.sendto_registered = sendto::is_registered();
+        self.is_settings_menu_open = !self.is_settings_menu_open;
+        cx.notify();
+    }
+
+    fn toggle_sendto(&mut self, cx: &mut Context<Self>) {
+        let l = self.lang;
+        let result = if sendto::is_registered() {
+            sendto::unregister().map(|_| l.sendto_toast_unregistered().to_string())
+        } else {
+            sendto::register().map(|_| l.sendto_toast_registered().to_string())
+        };
+        self.sendto_registered = sendto::is_registered();
+        match result {
+            Ok(msg) => self.show_notification(msg, cx),
+            Err(err) => self.show_error_toast(l.sendto_toast_failed(&err), cx),
+        }
+    }
+
+    fn try_sample_pdf(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy
+            || self.is_dialog_open
+            || self.is_generating_sample
+            || self.preview.is_some()
+        {
+            return;
+        }
+        self.is_lang_menu_open = false;
+        self.is_recent_menu_open = false;
+        self.is_settings_menu_open = false;
+        self.is_select_menu_open = false;
+        self.card_context_menu = None;
+        self.confirm_discard_then(cx, |view, cx| {
+            view.is_generating_sample = true;
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async { sample_pdf::ensure_sample_pdf() })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.is_generating_sample = false;
+                    if view.is_busy || view.is_dialog_open {
+                        return;
+                    }
+                    match res {
+                        Ok(path) => {
+                            view.pending_sample_load = true;
+                            view.start_load_files(vec![path], true, cx);
+                        }
+                        Err(err) => {
+                            view.show_error_toast(view.lang.toast_sample_failed(&err), cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+        });
     }
 
     fn toggle_shortcuts_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -887,6 +968,7 @@ impl MainView {
         }
         self.is_lang_menu_open = false;
         self.is_recent_menu_open = false;
+        self.is_settings_menu_open = false;
         self.is_select_menu_open = false;
         if self.is_shortcuts_modal_open {
             self.close_shortcuts_modal(window, cx);
@@ -922,9 +1004,10 @@ impl MainView {
         }
         self.is_lang_menu_open = false;
         self.is_recent_menu_open = false;
+        self.is_settings_menu_open = false;
         self.is_select_menu_open = false;
         self.card_context_menu = None;
-        self.is_command_palette_open = false;
+        self.palette.open = false;
         self.is_update_modal_open = true;
         if self.available_update.is_some() {
             window.focus(&self.update_open_url_focus, cx);
@@ -1092,18 +1175,115 @@ impl MainView {
         if !self.workspace_active || self.is_workspace_input_blocked() || self.preview.is_some() {
             return;
         }
-        let is_non_last = self
-            .pages
-            .iter()
-            .position(|p| p.id == page_id)
-            .is_some_and(|idx| idx + 1 < self.pages.len());
-        if !is_non_last {
+        let Some(idx) = self.pages.iter().position(|p| p.id == page_id) else {
+            return;
+        };
+        if idx + 1 >= self.pages.len() {
             return;
         }
-        if !self.split_after_ids.remove(&page_id) {
+        let page_no = idx + 1;
+        if self.split_after_ids.remove(&page_id) {
+            self.show_info_toast(self.lang.toast_split_removed(page_no), cx);
+        } else {
             self.split_after_ids.insert(page_id);
+            self.show_info_toast(self.lang.toast_split_added(page_no), cx);
         }
-        cx.notify();
+    }
+
+    fn schedule_page_analysis(&mut self, cx: &mut Context<Self>) {
+        self.analysis_generation = self.analysis_generation.wrapping_add(1);
+        let generation = self.analysis_generation;
+        if self.pages.is_empty() {
+            self.page_inspections.clear();
+            return;
+        }
+        let inputs: Vec<PageAnalysisInput> = self
+            .pages
+            .iter()
+            .map(|p| PageAnalysisInput {
+                page_id: p.id,
+                thumbnail: Arc::clone(&p.raw_thumbnail),
+                rotation: p.rotation,
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move { inspect_pages(&inputs) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.analysis_generation == generation {
+                    view.page_inspections = report;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn blank_page_ids(&self) -> HashSet<u64> {
+        self.pages
+            .iter()
+            .filter_map(|p| {
+                self.page_inspections
+                    .get(&p.id)
+                    .is_some_and(|ins| ins.is_blank)
+                    .then_some(p.id)
+            })
+            .collect()
+    }
+
+    fn orientation_mismatch_page_ids(&self) -> HashSet<u64> {
+        self.pages
+            .iter()
+            .filter_map(|p| {
+                self.page_inspections
+                    .get(&p.id)
+                    .is_some_and(|ins| ins.orientation_mismatch)
+                    .then_some(p.id)
+            })
+            .collect()
+    }
+
+    fn delete_blank_pages(&mut self, cx: &mut Context<Self>) {
+        if self.is_workspace_input_blocked() || self.preview.is_some() || !self.has_document() {
+            return;
+        }
+        let blank_ids = self.blank_page_ids();
+        let count = blank_ids.len();
+        if count == 0 {
+            return;
+        }
+        self.push_undo_snapshot_labeled(self.lang.btn_delete_blank_pages(count));
+        self.pages.retain(|p| !blank_ids.contains(&p.id));
+        self.hovered_page_id = None;
+        self.hovered_split_after_id = None;
+        self.last_selected_index = None;
+        self.rebuild_source_files();
+        self.sync_dirty_from_history();
+        self.schedule_page_analysis(cx);
+        self.show_toast_with_undo(self.lang.toast_deleted_blank_pages(count), cx);
+    }
+
+    fn fix_orientation_pages(&mut self, cx: &mut Context<Self>) {
+        if self.is_workspace_input_blocked() || self.preview.is_some() || !self.has_document() {
+            return;
+        }
+        let orient_ids = self.orientation_mismatch_page_ids();
+        let count = orient_ids.len();
+        if count == 0 {
+            return;
+        }
+        self.push_undo_snapshot_labeled(self.lang.btn_fix_orientation_pages(count));
+        for page in &mut self.pages {
+            if orient_ids.contains(&page.id) {
+                page.rotation = normalize_rotation(page.rotation + 90);
+            }
+        }
+        self.rebuild_source_files();
+        self.sync_dirty_from_history();
+        self.schedule_page_analysis(cx);
+        self.show_toast_with_undo(self.lang.toast_fixed_orientation_pages(count), cx);
     }
 
     fn active_split_group_count(&self) -> usize {
@@ -1258,21 +1438,11 @@ impl MainView {
     }
 
     fn can_undo(&self) -> bool {
-        !self.history.undo_stack.is_empty()
-            && !self.is_modal_blocking()
-            && !self.is_lang_menu_open
-            && !self.is_recent_menu_open
-            && !self.is_select_menu_open
-            && self.card_context_menu.is_none()
+        !self.history.undo_stack.is_empty() && !self.is_workspace_input_blocked()
     }
 
     fn can_redo(&self) -> bool {
-        !self.history.redo_stack.is_empty()
-            && !self.is_modal_blocking()
-            && !self.is_lang_menu_open
-            && !self.is_recent_menu_open
-            && !self.is_select_menu_open
-            && self.card_context_menu.is_none()
+        !self.history.redo_stack.is_empty() && !self.is_workspace_input_blocked()
     }
 
     fn can_edit(&self) -> bool {
@@ -1280,6 +1450,7 @@ impl MainView {
             && !self.is_modal_blocking()
             && !self.is_lang_menu_open
             && !self.is_recent_menu_open
+            && !self.is_settings_menu_open
             && !self.is_select_menu_open
     }
 
@@ -1288,6 +1459,7 @@ impl MainView {
             && !self.is_modal_blocking()
             && !self.is_lang_menu_open
             && !self.is_recent_menu_open
+            && !self.is_settings_menu_open
             && !self.is_select_menu_open
             && self.preview.is_none()
     }
@@ -1299,13 +1471,14 @@ impl MainView {
             || self.extracted_text_modal.is_some()
             || self.is_shortcuts_modal_open
             || self.is_update_modal_open
-            || self.is_command_palette_open
+            || self.palette.open
     }
 
     fn is_workspace_input_blocked(&self) -> bool {
         self.is_modal_blocking()
             || self.is_lang_menu_open
             || self.is_recent_menu_open
+            || self.is_settings_menu_open
             || self.is_select_menu_open
             || self.card_context_menu.is_some()
     }
@@ -1527,6 +1700,7 @@ impl MainView {
     fn complete_edit(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.sync_dirty_from_history();
         self.rebuild_source_files();
+        self.schedule_page_analysis(cx);
         self.show_notification(message, cx);
     }
 
@@ -1577,6 +1751,7 @@ impl MainView {
         self.active_cancel = None;
         self.password_prompt = None;
         self.pending_password_tx = None;
+        self.pending_sample_load = false;
     }
 
     fn cancel_operation(&mut self, cx: &mut Context<Self>) {
@@ -1694,6 +1869,7 @@ impl MainView {
                 if job_id != self.active_job_id {
                     return;
                 }
+                let was_sample_load = self.pending_sample_load;
                 self.finish_job();
                 self.drop_indicator = None;
                 self.external_drop_slot = None;
@@ -1704,11 +1880,14 @@ impl MainView {
                     self.worker.send(WorkerCommand::ClearPreviewCache);
                     self.pages.clear();
                     self.split_after_ids.clear();
+                    self.page_inspections.clear();
+                    self.analysis_banner_dismissed = false;
                     self.reset_search_state(cx);
                     self.history.reset_clean();
                     self.last_selected_index = None;
                     self.set_dirty(false);
                 } else {
+                    self.analysis_banner_dismissed = false;
                     self.push_undo_snapshot_labeled(self.lang.btn_add());
                     self.sync_dirty_from_history();
                 }
@@ -1749,23 +1928,34 @@ impl MainView {
                     self.last_selected_index = Some(anchor + inserted_count);
                 }
 
-                if let Some(first) = added_paths.first() {
+                if !was_sample_load && let Some(first) = added_paths.first() {
                     self.remember_directory(first);
                 }
                 if file_count > 0 {
                     self.workspace_active = true;
                 }
                 self.rebuild_source_files();
+                self.schedule_page_analysis(cx);
                 if self.is_search_bar_open && !self.pages.is_empty() {
                     self.ensure_search_index(cx);
                 }
-                self.recent_store.add(&added_paths);
-                self.reload_recent_files();
+                if !was_sample_load {
+                    self.recent_store.add(&added_paths);
+                    self.reload_recent_files();
+                }
                 window.focus(&self.focus_handle, cx);
                 let skipped = std::mem::take(&mut self.pending_load_skipped) + skipped_password_count;
-                if skipped > 0 {
+                if was_sample_load {
+                    self.show_notification(self.lang.toast_sample_loaded(), cx);
+                } else if skipped > 0 {
                     self.show_info_toast(
                         self.lang.toast_loaded_with_skips(file_count, skipped),
+                        cx,
+                    );
+                } else if !replace && insert_at.is_some() && inserted_count > 0 {
+                    self.show_notification(
+                        self.lang
+                            .toast_inserted_files_at(inserted_count, insert_slot + 1),
                         cx,
                     );
                 } else {
@@ -1801,6 +1991,7 @@ impl MainView {
                         self.page_text_cache.clear();
                         self.history.reset_clean();
                         self.rebuild_source_files();
+                        self.schedule_page_analysis(cx);
                         if self.is_search_bar_open {
                             self.ensure_search_index(cx);
                         }
@@ -2168,6 +2359,7 @@ impl MainView {
         }
         self.is_lang_menu_open = false;
         self.is_recent_menu_open = false;
+        self.is_settings_menu_open = false;
         self.is_select_menu_open = false;
         self.confirm_discard_then(cx, |view, cx| {
             view.close_preview_silent();
@@ -2175,7 +2367,11 @@ impl MainView {
             view.workspace_active = false;
             view.drop_indicator = None;
             view.external_drop_slot = None;
+            view.hovered_split_after_id = None;
             view.split_after_ids.clear();
+            view.page_inspections.clear();
+            view.analysis_generation = view.analysis_generation.wrapping_add(1);
+            view.analysis_banner_dismissed = false;
             view.reset_search_state(cx);
             view.pages.clear();
             view.source_files.clear();
@@ -2400,6 +2596,7 @@ impl MainView {
             return;
         }
         self.is_lang_menu_open = false;
+        self.is_settings_menu_open = false;
         let pdfs: Vec<PathBuf> = paths.paths().to_vec();
         if !pdfs.is_empty() {
             let replace = !self.workspace_active;
@@ -2616,7 +2813,7 @@ impl MainView {
             self.close_extracted_text_modal(window, cx);
             return;
         }
-        if self.is_command_palette_open {
+        if self.palette.open {
             self.close_command_palette(window, cx);
             return;
         }
@@ -2641,6 +2838,11 @@ impl MainView {
         }
         if self.is_recent_menu_open {
             self.is_recent_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.is_settings_menu_open {
+            self.is_settings_menu_open = false;
             cx.notify();
             return;
         }
@@ -2965,6 +3167,7 @@ impl MainView {
             }
             self.rebuild_source_files();
             self.sync_dirty_from_history();
+            self.schedule_page_analysis(cx);
             self.show_toast_with_undo(self.lang.toast_preview_deleted_page(), cx);
             return;
         }
@@ -2978,6 +3181,7 @@ impl MainView {
         self.last_selected_index = None;
         self.rebuild_source_files();
         self.sync_dirty_from_history();
+        self.schedule_page_analysis(cx);
         self.show_toast_with_undo(self.lang.toast_deleted_pages(), cx);
     }
 
@@ -3007,9 +3211,11 @@ impl MainView {
         self.push_undo_snapshot_labeled(self.lang.btn_delete_pages());
         self.pages.remove(index);
         self.hovered_page_id = None;
+        self.hovered_split_after_id = None;
         self.last_selected_index = adjust_anchor_after_remove(self.last_selected_index, index);
         self.rebuild_source_files();
         self.sync_dirty_from_history();
+        self.schedule_page_analysis(cx);
         self.show_toast_with_undo(self.lang.toast_deleted_pages(), cx);
     }
 
@@ -3032,6 +3238,7 @@ impl MainView {
         self.sync_preview_after_edit();
         self.rebuild_source_files();
         self.sync_dirty_from_history();
+        self.schedule_page_analysis(cx);
         self.show_toast_with_undo(self.lang.toast_removed_source(file_name), cx);
     }
 
@@ -3110,6 +3317,7 @@ impl MainView {
             self.rebuild_source_files();
             self.sync_preview_after_edit();
             self.sync_dirty_from_history();
+            self.schedule_page_analysis(cx);
             self.show_notification(self.lang.toast_undone(), cx);
         }
     }
@@ -3125,6 +3333,7 @@ impl MainView {
             self.rebuild_source_files();
             self.sync_preview_after_edit();
             self.sync_dirty_from_history();
+            self.schedule_page_analysis(cx);
             self.show_notification(self.lang.toast_redone(), cx);
         }
     }
@@ -3617,7 +3826,7 @@ impl MainView {
     }
 
     fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_command_palette_open {
+        if self.palette.open {
             self.close_command_palette(window, cx);
             return;
         }
@@ -3626,264 +3835,338 @@ impl MainView {
         }
         self.is_lang_menu_open = false;
         self.is_recent_menu_open = false;
+        self.is_settings_menu_open = false;
         self.is_select_menu_open = false;
         self.card_context_menu = None;
-        self.is_command_palette_open = true;
-        self.palette_selected_index = 0;
-        self.palette_scroll_handle
-            .set_offset(point(px(0.0), px(0.0)));
-        self.palette_input.update(cx, |i, cx| i.clear(cx));
-        let handle = self.palette_input.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
+        self.sendto_registered = sendto::is_registered();
+        self.palette.open(window, cx);
         cx.notify();
     }
 
     fn close_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_command_palette_open {
+        if !self.palette.open {
             return;
         }
-        self.is_command_palette_open = false;
-        self.palette_selected_index = 0;
-        self.palette_input.update(cx, |i, cx| i.clear(cx));
-        window.focus(&self.focus_handle, cx);
+        self.palette.close(&self.focus_handle, window, cx);
         cx.notify();
     }
 
-    fn available_palette_commands(&self) -> Vec<PaletteCommand> {
+    fn build_palette_items(&self) -> Vec<PaletteItem<CommandId>> {
         let l = self.lang;
         let has_pages = self.workspace_active && !self.pages.is_empty();
         let has_sel = has_pages && self.has_selection();
         let split_count = self.active_split_group_count();
-        let mut cmds = Vec::new();
+        let blank_count = self.blank_page_ids().len();
+        let orient_count = self.orientation_mismatch_page_ids().len();
+        let mut items = Vec::new();
 
-        cmds.push(PaletteCommand {
-            id: CommandId::OpenFiles,
-            label: l.btn_open().to_string(),
+        items.push(PaletteItem {
+            action: CommandId::OpenFiles,
+            title: l.btn_open().to_string(),
+            subtitle: Some(l.tip_open().to_string()),
             shortcut: Some("Ctrl+O"),
-            keywords: "open file pdf ctrl+o",
+            keywords: "open file pdf ctrl+o 開く ファイル".into(),
+            enabled: true,
+        });
+        items.push(PaletteItem {
+            action: CommandId::TrySamplePdf,
+            title: l.btn_try_sample().to_string(),
+            subtitle: Some(l.tip_try_sample().to_string()),
+            shortcut: None,
+            keywords: "sample demo try pdf test サンプル 試す デモ".into(),
+            enabled: true,
         });
         if self.workspace_active {
-            cmds.push(PaletteCommand {
-                id: CommandId::AddFiles,
-                label: l.btn_add().to_string(),
+            items.push(PaletteItem {
+                action: CommandId::AddFiles,
+                title: l.btn_add().to_string(),
+                subtitle: Some(l.tip_add().to_string()),
                 shortcut: Some("Ctrl+Shift+O"),
-                keywords: "add append merge pdf ctrl+shift+o",
+                keywords: "add append merge insert pdf ctrl+shift+o 追加 結合 差し込み".into(),
+                enabled: true,
             });
         }
         if has_pages {
-            cmds.push(PaletteCommand {
-                id: CommandId::SavePdf,
-                label: l.btn_save().to_string(),
+            items.push(PaletteItem {
+                action: CommandId::SavePdf,
+                title: l.btn_save().to_string(),
+                subtitle: Some(l.tip_save_as().to_string()),
                 shortcut: Some("Ctrl+S"),
-                keywords: "save export pdf ctrl+s",
-            });
-        }
-        if has_sel {
-            cmds.push(PaletteCommand {
-                id: CommandId::ExportSelected,
-                label: l.btn_export_selected().to_string(),
-                shortcut: None,
-                keywords: "export selected pages pdf",
+                keywords: "save export merge pdf ctrl+s 保存 結合 書き出し".into(),
+                enabled: true,
             });
         }
         if has_pages && split_count >= 2 {
-            cmds.push(PaletteCommand {
-                id: CommandId::ExportSplit,
-                label: l.btn_export_split(split_count),
+            items.push(PaletteItem {
+                action: CommandId::ExportSplit,
+                title: l.btn_export_split(split_count),
+                subtitle: Some(l.tip_toggle_split().to_string()),
                 shortcut: None,
-                keywords: "split export scissor divide pdf",
+                keywords: "split export scissor divide pdf ハサミ 分割 書き出し".into(),
+                enabled: true,
             });
         }
-        if has_pages {
-            cmds.push(PaletteCommand {
-                id: CommandId::SearchText,
-                label: l.btn_search().to_string(),
-                shortcut: Some("Ctrl+F"),
-                keywords: "find search text ctrl+f",
-            });
-            cmds.push(PaletteCommand {
-                id: CommandId::SelectAll,
-                label: l.select_all().to_string(),
-                shortcut: Some("Ctrl+A"),
-                keywords: "select all pages ctrl+a",
-            });
-            cmds.push(PaletteCommand {
-                id: CommandId::SelectRange,
-                label: l.btn_select_range().to_string(),
+        if has_pages && blank_count > 0 {
+            items.push(PaletteItem {
+                action: CommandId::DeleteBlankPages,
+                title: l.btn_delete_blank_pages(blank_count),
+                subtitle: None,
                 shortcut: None,
-                keywords: "select range pages",
+                keywords: "blank empty remove delete clean 空白 ページ 一括 削除".into(),
+                enabled: true,
             });
-            cmds.push(PaletteCommand {
-                id: CommandId::ExtractText,
-                label: l.btn_extract_text().to_string(),
+        }
+        if has_pages && orient_count > 0 {
+            items.push(PaletteItem {
+                action: CommandId::FixOrientationPages,
+                title: l.btn_fix_orientation_pages(orient_count),
+                subtitle: None,
                 shortcut: None,
-                keywords: "extract text ocr copy",
-            });
-            cmds.push(PaletteCommand {
-                id: CommandId::ExtractImages,
-                label: l.btn_extract_images().to_string(),
-                shortcut: None,
-                keywords: "extract images png",
+                keywords: "orientation rotate landscape portrait fix 向き 確認 回転 修正".into(),
+                enabled: true,
             });
         }
         if has_sel {
-            cmds.push(PaletteCommand {
-                id: CommandId::RotateLeft,
-                label: l.btn_rotate_left().to_string(),
-                shortcut: Some("L"),
-                keywords: "rotate left ccw l",
-            });
-            cmds.push(PaletteCommand {
-                id: CommandId::RotateRight,
-                label: l.btn_rotate_right().to_string(),
-                shortcut: Some("R"),
-                keywords: "rotate right cw r",
-            });
-            cmds.push(PaletteCommand {
-                id: CommandId::DuplicateSelected,
-                label: l.btn_duplicate_pages().to_string(),
+            items.push(PaletteItem {
+                action: CommandId::ExportSelected,
+                title: l.btn_export_selected().to_string(),
+                subtitle: None,
                 shortcut: None,
-                keywords: "duplicate copy pages",
+                keywords: "export selected pages pdf 選択 書き出し".into(),
+                enabled: true,
             });
-            cmds.push(PaletteCommand {
-                id: CommandId::DeleteSelected,
-                label: l.btn_delete_pages().to_string(),
+        }
+        if has_pages {
+            items.push(PaletteItem {
+                action: CommandId::SearchText,
+                title: l.btn_search().to_string(),
+                subtitle: None,
+                shortcut: Some("Ctrl+F"),
+                keywords: "find search text ctrl+f 検索".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::SelectAll,
+                title: l.select_all().to_string(),
+                subtitle: None,
+                shortcut: Some("Ctrl+A"),
+                keywords: "select all pages ctrl+a すべて選択".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::SelectRange,
+                title: l.btn_select_range().to_string(),
+                subtitle: None,
+                shortcut: None,
+                keywords: "select range pages 範囲選択".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::ExtractText,
+                title: l.btn_extract_text().to_string(),
+                subtitle: None,
+                shortcut: None,
+                keywords: "extract text ocr copy テキスト 抽出".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::ExtractImages,
+                title: l.btn_extract_images().to_string(),
+                subtitle: None,
+                shortcut: None,
+                keywords: "extract images png 画像 抽出".into(),
+                enabled: true,
+            });
+        }
+        if has_sel {
+            items.push(PaletteItem {
+                action: CommandId::RotateLeft,
+                title: l.btn_rotate_left().to_string(),
+                subtitle: None,
+                shortcut: Some("L"),
+                keywords: "rotate left ccw l 左回転".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::RotateRight,
+                title: l.btn_rotate_right().to_string(),
+                subtitle: None,
+                shortcut: Some("R"),
+                keywords: "rotate right cw r 右回転".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::DuplicateSelected,
+                title: l.btn_duplicate_pages().to_string(),
+                subtitle: None,
+                shortcut: None,
+                keywords: "duplicate copy pages 複製".into(),
+                enabled: true,
+            });
+            items.push(PaletteItem {
+                action: CommandId::DeleteSelected,
+                title: l.btn_delete_pages().to_string(),
+                subtitle: None,
                 shortcut: Some("Del"),
-                keywords: "delete remove pages del",
+                keywords: "delete remove pages del 削除".into(),
+                enabled: true,
             });
         }
         if has_pages && self.pages.len() >= 2 {
-            cmds.push(PaletteCommand {
-                id: CommandId::ReversePages,
-                label: l.btn_reverse_pages().to_string(),
+            items.push(PaletteItem {
+                action: CommandId::ReversePages,
+                title: l.btn_reverse_pages().to_string(),
+                subtitle: None,
                 shortcut: None,
-                keywords: "reverse order pages",
+                keywords: "reverse order pages 反転".into(),
+                enabled: true,
             });
         }
         if self.workspace_active && self.history.can_undo() {
-            let label = match self.history.next_undo_label() {
+            let title = match self.history.next_undo_label() {
                 Some(act) => format!("{}: {}", l.btn_undo(), act),
                 None => l.btn_undo().to_string(),
             };
-            cmds.push(PaletteCommand {
-                id: CommandId::Undo,
-                label,
+            items.push(PaletteItem {
+                action: CommandId::Undo,
+                title,
+                subtitle: None,
                 shortcut: Some("Ctrl+Z"),
-                keywords: "undo ctrl+z",
+                keywords: "undo ctrl+z 元に戻す".into(),
+                enabled: true,
             });
         }
         if self.workspace_active && self.history.can_redo() {
-            let label = match self.history.next_redo_label() {
+            let title = match self.history.next_redo_label() {
                 Some(act) => format!("{}: {}", l.btn_redo(), act),
                 None => l.btn_redo().to_string(),
             };
-            cmds.push(PaletteCommand {
-                id: CommandId::Redo,
-                label,
+            items.push(PaletteItem {
+                action: CommandId::Redo,
+                title,
+                subtitle: None,
                 shortcut: Some("Ctrl+Y"),
-                keywords: "redo ctrl+y",
+                keywords: "redo ctrl+y やり直す".into(),
+                enabled: true,
             });
         }
         if self.workspace_active {
-            cmds.push(PaletteCommand {
-                id: CommandId::ToggleInspector,
-                label: l.section_page_ops().to_string(),
+            items.push(PaletteItem {
+                action: CommandId::ToggleInspector,
+                title: l.section_page_ops().to_string(),
+                subtitle: None,
                 shortcut: None,
-                keywords: "toggle inspector panel sidebar",
+                keywords: "toggle inspector panel sidebar パネル".into(),
+                enabled: true,
             });
-            cmds.push(PaletteCommand {
-                id: CommandId::NewWorkspace,
-                label: l.btn_new().to_string(),
+            items.push(PaletteItem {
+                action: CommandId::NewWorkspace,
+                title: l.btn_new().to_string(),
+                subtitle: None,
                 shortcut: Some("Ctrl+N"),
-                keywords: "new workspace home ctrl+n",
+                keywords: "new workspace home ctrl+n 新規 ホーム".into(),
+                enabled: true,
             });
         }
-        cmds.push(PaletteCommand {
-            id: CommandId::ToggleTheme,
-            label: match self.theme_mode {
+        items.push(PaletteItem {
+            action: CommandId::ToggleTheme,
+            title: match self.theme_mode {
                 ThemeMode::Dark => l.tip_theme_to_light().to_string(),
                 ThemeMode::Light => l.tip_theme_to_dark().to_string(),
             },
+            subtitle: None,
             shortcut: None,
-            keywords: "theme dark light mode",
+            keywords: "theme dark light mode appearance テーマ ダーク ライト".into(),
+            enabled: true,
         });
-        cmds.push(PaletteCommand {
-            id: CommandId::CheckUpdates,
-            label: l.btn_check_updates().to_string(),
+        items.push(PaletteItem {
+            action: CommandId::ToggleSendTo,
+            title: if self.sendto_registered {
+                l.sendto_cmd_unregister().to_string()
+            } else {
+                l.sendto_cmd_register().to_string()
+            },
+            subtitle: Some(if self.sendto_registered {
+                l.sendto_status_registered().to_string()
+            } else {
+                l.sendto_status_not_registered().to_string()
+            }),
             shortcut: None,
-            keywords: "update check version release download",
+            keywords: "sendto explorer shell shortcut right click 送る 登録 解除".into(),
+            enabled: true,
         });
-        cmds.push(PaletteCommand {
-            id: CommandId::ToggleAutoUpdate,
-            label: if self.auto_check_updates {
+        for &target_lang in Language::ALL {
+            if target_lang == self.lang {
+                continue;
+            }
+            items.push(PaletteItem {
+                action: CommandId::SwitchLanguage(target_lang),
+                title: l.cmd_switch_language(target_lang),
+                subtitle: None,
+                shortcut: None,
+                keywords: format!(
+                    "language locale lang {} {} 言語 切替",
+                    target_lang.code(),
+                    target_lang.native_name()
+                ),
+                enabled: true,
+            });
+        }
+        items.push(PaletteItem {
+            action: CommandId::CheckUpdates,
+            title: l.btn_check_updates().to_string(),
+            subtitle: None,
+            shortcut: None,
+            keywords: "update check version release download 更新 確認".into(),
+            enabled: true,
+        });
+        items.push(PaletteItem {
+            action: CommandId::ToggleAutoUpdate,
+            title: if self.auto_check_updates {
                 l.cmd_toggle_auto_update_off().to_string()
             } else {
                 l.cmd_toggle_auto_update_on().to_string()
             },
+            subtitle: None,
             shortcut: None,
-            keywords: "update auto check startup toggle",
+            keywords: "update auto check startup toggle 自動更新".into(),
+            enabled: true,
         });
-        cmds.push(PaletteCommand {
-            id: CommandId::ShowShortcuts,
-            label: l.tip_shortcuts().to_string(),
+        items.push(PaletteItem {
+            action: CommandId::ShowShortcuts,
+            title: l.tip_shortcuts().to_string(),
+            subtitle: None,
             shortcut: Some("F1"),
-            keywords: "shortcuts help keys f1",
+            keywords: "shortcuts help keys f1 ショートカット ヘルプ".into(),
+            enabled: true,
         });
-        cmds
-    }
-
-    fn filtered_palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
-        let all = self.available_palette_commands();
-        let query = self.palette_input.read(cx).text().to_string();
-        let pairs: Vec<(&str, &str)> = all
-            .iter()
-            .map(|c| (c.label.as_str(), c.keywords))
-            .collect();
-        let indices = filter_command_indices(&pairs, &query);
-        let mut slots: Vec<Option<PaletteCommand>> = all.into_iter().map(Some).collect();
-        indices
-            .into_iter()
-            .filter_map(|i| slots.get_mut(i).and_then(Option::take))
-            .collect()
+        items
     }
 
     fn step_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if !self.is_command_palette_open {
+        if !self.palette.open {
             return;
         }
-        let count = self.filtered_palette_commands(cx).len();
-        if count == 0 {
-            self.palette_selected_index = 0;
-            return;
-        }
-        let current = self.palette_selected_index.min(count - 1) as isize;
-        let next = (current + delta).rem_euclid(count as isize) as usize;
-        self.palette_selected_index = next;
-        let cur_scroll_y = -f32::from(self.palette_scroll_handle.offset().y);
-        let item_top = next as f32 * 36.0;
-        let item_bottom = item_top + 34.0;
-        let visible_h = 328.0;
-        if item_top < cur_scroll_y {
-            self.palette_scroll_handle
-                .set_offset(point(px(0.0), px(-item_top.max(0.0))));
-        } else if item_bottom > cur_scroll_y + visible_h {
-            let target = (item_bottom - visible_h).max(0.0);
-            self.palette_scroll_handle
-                .set_offset(point(px(0.0), px(-target)));
-        }
+        let items = self.build_palette_items();
+        let filtered_len = filter_items(&items, self.palette.query(cx)).len();
+        self.palette.move_selection(delta, filtered_len);
         cx.notify();
     }
 
     fn execute_selected_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_command_palette_open {
+        if !self.palette.open {
             return;
         }
-        let filtered = self.filtered_palette_commands(cx);
-        if let Some(cmd) = filtered
-            .get(self.palette_selected_index)
+        let items = self.build_palette_items();
+        let filtered = filter_items(&items, self.palette.query(cx));
+        let chosen_idx = filtered
+            .get(self.palette.selected_index)
             .or_else(|| filtered.first())
+            .copied();
+        if let Some(idx) = chosen_idx
+            && items[idx].enabled
         {
-            self.execute_palette_command(cmd.id, window, cx);
+            self.execute_palette_command(items[idx].action, window, cx);
         }
     }
 
@@ -3897,9 +4180,12 @@ impl MainView {
         match id {
             CommandId::OpenFiles => self.open_files_dialog(cx),
             CommandId::AddFiles => self.add_files_dialog(cx),
+            CommandId::TrySamplePdf => self.try_sample_pdf(cx),
             CommandId::SavePdf => self.save_pdf(cx),
             CommandId::ExportSelected => self.export_selected_pdf(cx),
             CommandId::ExportSplit => self.export_split_pdfs(cx),
+            CommandId::DeleteBlankPages => self.delete_blank_pages(cx),
+            CommandId::FixOrientationPages => self.fix_orientation_pages(cx),
             CommandId::ExtractText => self.extract_text(cx),
             CommandId::ExtractImages => self.extract_images(cx),
             CommandId::SearchText => {
@@ -3922,6 +4208,8 @@ impl MainView {
             CommandId::Redo => self.redo(cx),
             CommandId::ToggleInspector => self.toggle_inspector_pane(cx),
             CommandId::ToggleTheme => self.toggle_theme(cx),
+            CommandId::SwitchLanguage(lang) => self.switch_language(lang, window, cx),
+            CommandId::ToggleSendTo => self.toggle_sendto(cx),
             CommandId::CheckUpdates => self.open_update_modal(true, window, cx),
             CommandId::ToggleAutoUpdate => self.toggle_auto_check_updates(cx),
             CommandId::ShowShortcuts => self.toggle_shortcuts_modal(window, cx),
@@ -3929,168 +4217,37 @@ impl MainView {
         }
     }
 
-    fn render_command_palette(
+    fn render_command_palette_overlay(
         &self,
         viewport_width: f32,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let t = self.theme;
+    ) -> Option<gpui::AnyElement> {
         let l = self.lang;
-        let filtered = self.filtered_palette_commands(cx);
-        let selected_idx = if filtered.is_empty() {
-            0
-        } else {
-            self.palette_selected_index.min(filtered.len() - 1)
+        let items = self.build_palette_items();
+        let labels = PaletteLabels {
+            empty_message: l.palette_empty().to_string(),
+            hint_navigate: l.palette_hint_navigate().to_string(),
+            hint_run: l.palette_hint_run().to_string(),
+            hint_close: l.palette_hint_close().to_string(),
         };
-        let modal_w = (viewport_width - 32.0).clamp(280.0, 500.0);
-
-        div()
-            .id("command-palette-backdrop")
-            .key_context("PdfCommandPalette")
-            .on_action(cx.listener(|this, _: &PalettePrevItem, _, cx| {
-                this.step_palette_selection(-1, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PaletteNextItem, _, cx| {
-                this.step_palette_selection(1, cx);
-            }))
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(t.overlay_bg)
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(72.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.close_command_palette(window, cx);
-                }),
-            )
-            .child(
-                div()
-                    .id("command-palette-card")
-                    .w(px(modal_w))
-                    .rounded(px(10.0))
-                    .bg(t.panel_bg)
-                    .border_1()
-                    .border_color(t.border_hover)
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            let handle = this.palette_input.read(cx).focus_handle(cx);
-                            window.focus(&handle, cx);
-                        }),
-                    )
-                    .child(
-                        div()
-                            .px(px(12.0))
-                            .py(px(10.0))
-                            .border_b_1()
-                            .border_color(t.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(13.0))
-                                    .text_color(t.accent)
-                                    .child("⚡"),
-                            )
-                            .child(div().flex_1().min_w_0().child(self.palette_input.clone()))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(t.card_bg)
-                                    .border_1()
-                                    .border_color(t.border_subtle)
-                                    .text_size(px(10.0))
-                                    .text_color(t.text_muted)
-                                    .child("Esc"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("command-palette-list")
-                            .track_scroll(&self.palette_scroll_handle)
-                            .max_h(px(340.0))
-                            .overflow_y_scroll()
-                            .p(px(6.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .when(filtered.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .py(px(20.0))
-                                        .flex()
-                                        .justify_center()
-                                        .text_size(px(12.0))
-                                        .text_color(t.text_muted)
-                                        .child(l.palette_empty()),
-                                )
-                            })
-                            .children(filtered.into_iter().enumerate().map(|(pos, cmd)| {
-                                let is_active = pos == selected_idx;
-                                let cmd_id = cmd.id;
-                                div()
-                                    .id(("palette-cmd", pos))
-                                    .h(px(34.0))
-                                    .px(px(10.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(if is_active { t.accent } else { t.panel_bg })
-                                    .bg(if is_active { t.accent_soft } else { t.panel_bg })
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(t.card_hover))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.execute_palette_command(cmd_id, window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .text_size(px(12.0))
-                                            .font_weight(if is_active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(t.text_primary)
-                                            .truncate()
-                                            .child(cmd.label),
-                                    )
-                                    .when_some(cmd.shortcut, |row, sc| {
-                                        row.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(6.0))
-                                                .py(px(2.0))
-                                                .rounded(px(4.0))
-                                                .bg(t.card_bg)
-                                                .border_1()
-                                                .border_color(t.border_subtle)
-                                                .text_size(px(10.0))
-                                                .text_color(t.text_secondary)
-                                                .child(sc),
-                                        )
-                                    })
-                            })),
-                    ),
-            )
+        render_command_palette(
+            &self.palette,
+            &items,
+            self.theme,
+            viewport_width,
+            labels,
+            |this, window, cx| this.close_command_palette(window, cx),
+            |this, _: &PaletteSelectPrev, _, cx| this.step_palette_selection(-1, cx),
+            |this, _: &PaletteSelectNext, _, cx| this.step_palette_selection(1, cx),
+            |this, pos, cx| {
+                if this.palette.selected_index != pos {
+                    this.palette.selected_index = pos;
+                    cx.notify();
+                }
+            },
+            |this, action, window, cx| this.execute_palette_command(action, window, cx),
+            cx,
+        )
     }
 
     // --- UI 描画 ---
@@ -4268,8 +4425,9 @@ impl MainView {
                     .child(self.top_bar_button("btn-save-top", l.btn_save(), l.tip_save_as(), Some("Ctrl+S"), can_save, true, cx.listener(|this, _, _, cx| this.save_pdf(cx))))
                     .child(div().w(px(1.0)).h(px(20.0)).mx(px(4.0)).bg(t.border))
                     .child(self.top_bar_button("btn-theme", theme_icon, theme_tip, None, can_chrome, false, cx.listener(|this, _, _, cx| this.toggle_theme(cx))))
-                    .child(self.top_bar_button("btn-command-palette", "⚡", l.tip_command_palette(), Some("Ctrl+K"), self.can_open_command_palette(), false, cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))))
-                    .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.is_update_modal_open && !self.is_command_palette_open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
+                    .child(self.top_bar_button("btn-command-palette", ">_", l.tip_command_palette(), Some("Ctrl+K"), self.can_open_command_palette(), false, cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))))
+                    .child(self.top_bar_button("btn-settings", "⚙", l.tip_settings(), None, can_chrome, false, cx.listener(|this, _, _, cx| this.toggle_settings_menu(cx))))
+                    .child(self.top_bar_button("btn-shortcuts", "?", l.tip_shortcuts(), Some("F1"), !self.is_busy && !self.is_dialog_open && self.password_prompt.is_none() && self.extracted_text_modal.is_none() && !self.is_update_modal_open && !self.palette.open, false, cx.listener(|this, _, window, cx| this.toggle_shortcuts_modal(window, cx))))
                     .child(self.render_update_top_bar_button(can_chrome, cx))
                     .child(self.top_bar_button("btn-language", l.code(), l.tip_language(), None, can_chrome, false, cx.listener(|this, _, _, cx| {
                         this.toggle_lang_menu(cx);
@@ -5268,6 +5426,217 @@ impl MainView {
             )
     }
 
+    fn render_settings_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let l = self.lang;
+        let is_registered = self.sendto_registered;
+        let auto_update = self.auto_check_updates;
+
+        div()
+            .id("settings-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.is_settings_menu_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("settings-menu-card")
+                    .absolute()
+                    .top(px(54.0))
+                    .right(px(58.0))
+                    .w(px(296.0))
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(t.panel_bg)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(l.settings_title()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(t.text_muted)
+                                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    )
+                    // Explorer SendTo section
+                    .child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(t.card_bg)
+                            .border_1()
+                            .border_color(t.border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .truncate()
+                                            .child(l.sendto_section_title()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(10.0))
+                                            .bg(if is_registered {
+                                                t.accent_soft
+                                            } else {
+                                                t.bar_bg
+                                            })
+                                            .border_1()
+                                            .border_color(if is_registered {
+                                                t.success
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if is_registered {
+                                                t.success
+                                            } else {
+                                                t.text_muted
+                                            })
+                                            .whitespace_nowrap()
+                                            .child(if is_registered {
+                                                l.sendto_status_registered()
+                                            } else {
+                                                l.sendto_status_not_registered()
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-toggle-sendto")
+                                    .w_full()
+                                    .min_h(px(30.0))
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if is_registered {
+                                        t.card_elevated
+                                    } else {
+                                        t.accent
+                                    })
+                                    .border_1()
+                                    .border_color(if is_registered {
+                                        t.border_subtle
+                                    } else {
+                                        t.accent
+                                    })
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if is_registered {
+                                        t.text_primary
+                                    } else {
+                                        t.accent_text
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        if is_registered {
+                                            s.bg(t.card_hover).border_color(t.border_hover)
+                                        } else {
+                                            s.bg(t.accent_hover)
+                                        }
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_sendto(cx);
+                                    }))
+                                    .child(if is_registered {
+                                        l.sendto_btn_unregister()
+                                    } else {
+                                        l.sendto_btn_register()
+                                    }),
+                            ),
+                    )
+                    // Auto-update toggle row
+                    .child(
+                        div()
+                            .id("settings-auto-update-row")
+                            .px(px(8.0))
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(t.card_bg)
+                            .border_1()
+                            .border_color(t.border)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.card_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_auto_check_updates(cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(15.0))
+                                    .h(px(15.0))
+                                    .rounded(px(3.0))
+                                    .border_1()
+                                    .border_color(if auto_update {
+                                        t.accent
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .bg(if auto_update { t.accent } else { t.bg })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(t.accent_text)
+                                    .when(auto_update, |el| el.child("✓")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_secondary)
+                                    .child(l.update_modal_auto_check()),
+                            ),
+                    ),
+            )
+    }
+
     fn render_home_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let l = self.lang;
@@ -5278,7 +5647,7 @@ impl MainView {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .p(px(24.0))
+            .p(px(20.0))
             .child(
                 div()
                     .min_h_full()
@@ -5287,22 +5656,22 @@ impl MainView {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(20.0))
+                    .gap(px(16.0))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(6.0))
                             .children(self.app_icon.clone().map(|icon| {
                                 img(icon)
-                                    .w(px(68.0))
-                                    .h(px(68.0))
+                                    .w(px(60.0))
+                                    .h(px(60.0))
                                     .object_fit(ObjectFit::Contain)
                             }))
                             .child(
                                 div()
-                                    .text_size(px(22.0))
+                                    .text_size(px(21.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
                                     .text_center()
@@ -5310,7 +5679,7 @@ impl MainView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(12.5))
                                     .text_color(t.text_muted)
                                     .text_center()
                                     .child(l.home_subheading()),
@@ -5319,9 +5688,9 @@ impl MainView {
                     .child(
                         div()
                             .id("home-drop-card")
-                            .w(px(560.0))
+                            .w(px(600.0))
                             .max_w_full()
-                            .min_h(px(110.0))
+                            .min_h(px(112.0))
                             .px(px(20.0))
                             .py(px(16.0))
                             .rounded(px(12.0))
@@ -5329,80 +5698,190 @@ impl MainView {
                             .border_1()
                             .border_color(t.accent)
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(14.0))
+                            .flex_col()
+                            .gap(px(12.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(t.card_hover).border_color(t.accent_hover))
                             .on_click(cx.listener(|this, _, _, cx| this.open_files_dialog(cx)))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .w_full()
                                     .flex()
                                     .items_center()
+                                    .justify_between()
                                     .gap(px(14.0))
-                                    .child(
-                                        div()
-                                            .w(px(44.0))
-                                            .h(px(44.0))
-                                            .flex_shrink_0()
-                                            .rounded(px(8.0))
-                                            .bg(t.accent_soft)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(t.accent)
-                                            .child("PDF"),
-                                    )
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
+                                            .items_center()
+                                            .gap(px(14.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(16.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(t.text_primary)
-                                                    .child(l.home_drop_title()),
+                                                    .w(px(44.0))
+                                                    .h(px(44.0))
+                                                    .flex_shrink_0()
+                                                    .rounded(px(8.0))
+                                                    .bg(t.accent_soft)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(t.accent)
+                                                    .child("PDF"),
                                             )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(3.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(15.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(t.text_primary)
+                                                            .child(l.home_drop_title()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(t.text_muted)
+                                                            .child(l.home_drop_sub()),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .id("home-select-files")
+                                                    .flex_shrink_0()
+                                                    .min_h(px(34.0))
+                                                    .px(px(14.0))
+                                                    .py(px(6.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(t.accent)
+                                                    .text_color(t.accent_text)
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .whitespace_nowrap()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(t.accent_hover))
+                                                    .tooltip(build_tooltip(
+                                                        l.tip_open(),
+                                                        Some("Ctrl+O"),
+                                                        t,
+                                                        l.ui_font(),
+                                                    ))
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.open_files_dialog(cx);
+                                                    }))
+                                                    .child(l.home_select_files()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("home-try-sample")
+                                                    .flex_shrink_0()
+                                                    .min_h(px(34.0))
+                                                    .px(px(13.0))
+                                                    .py(px(6.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(t.accent_soft)
+                                                    .border_1()
+                                                    .border_color(t.accent)
+                                                    .text_color(t.accent)
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .whitespace_nowrap()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(move |s| {
+                                                        s.bg(t.accent).text_color(t.accent_text)
+                                                    })
+                                                    .tooltip(build_tooltip(
+                                                        l.tip_try_sample(),
+                                                        None,
+                                                        t,
+                                                        l.ui_font(),
+                                                    ))
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.try_sample_pdf(cx);
+                                                    }))
+                                                    .child(l.btn_try_sample()),
+                                            ),
+                                    ),
+                            )
+                            // Compact 3-shortcut onboarding keycap bar
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pt(px(8.0))
+                                    .border_t_1()
+                                    .border_color(t.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(18.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(keycap("Ctrl+O", t))
                                             .child(
                                                 div()
                                                     .text_size(px(11.0))
                                                     .text_color(t.text_muted)
-                                                    .child(l.home_drop_sub()),
+                                                    .child(l.onboarding_sc_open()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(keycap("Ctrl+K", t))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t.text_muted)
+                                                    .child(l.onboarding_sc_palette()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(keycap("Ctrl+S", t))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(t.text_muted)
+                                                    .child(l.onboarding_sc_save()),
                                             ),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .id("home-select-files")
-                                    .flex_shrink_0()
-                                    .min_h(px(36.0))
-                                    .px(px(16.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(t.accent)
-                                    .text_color(t.accent_text)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(t.accent_hover))
-                                    .tooltip(build_tooltip(l.tip_open(), Some("Ctrl+O"), t, l.ui_font()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.open_files_dialog(cx);
-                                    }))
-                                    .child(l.home_select_files()),
                             ),
                     )
                     .child(self.render_recent_list(cx)),
@@ -5895,14 +6374,27 @@ impl MainView {
             195.0
         };
         let right_w = self.inspector_pane_width();
-        let canvas_inner_w = (viewport_width - left_w - right_w - 20.0 - 16.0).max(card_w + 24.0);
-        let cols = compute_grid_columns(canvas_inner_w, card_w, 12.0, 12.0);
+        let gap_w = 22.0;
+        let canvas_inner_w = (viewport_width - left_w - right_w - 20.0 - 16.0).max(card_w + 36.0);
+        let usable_w = (canvas_inner_w - gap_w).max(card_w);
+        let cols = compute_grid_columns(usable_w, card_w, gap_w, 12.0);
         self.last_grid_cols = cols;
         let row_count = if page_count == 0 {
             0
         } else {
             page_count.div_ceil(cols)
         };
+
+        let blank_count = self.blank_page_ids().len();
+        let orient_count = self.orientation_mismatch_page_ids().len();
+        let show_analysis_bar = has_pages
+            && !self.analysis_banner_dismissed
+            && (blank_count > 0 || orient_count > 0)
+            && self.can_edit();
+        let show_external_insert_banner = has_pages
+            && self.is_external_drag_over
+            && !self.is_modal_blocking()
+            && self.preview.is_none();
 
         let zoom_reset_tip = format!("{} ({})", l.tip_zoom_reset(), l.zoom_hint());
         let total_list_rows = row_count + usize::from(show_floating_bar);
@@ -5929,6 +6421,8 @@ impl MainView {
                     let ui_font = l.ui_font();
                     let drop_indicator = this.drop_indicator;
                     let hovered_page_id = this.hovered_page_id;
+                    let hovered_split_after_id = this.hovered_split_after_id;
+                    let is_ext_drag = this.is_external_drag_over;
                     let can_quick_act = !this.is_workspace_input_blocked() && this.preview.is_none();
                     let show_source_colors = this.source_files.len() > 1;
                     let selected_indices: Vec<usize> = this
@@ -5949,11 +6443,71 @@ impl MainView {
                         let mut row_div = div()
                             .h(px(card_h + 12.0))
                             .w_full()
-                            .px(px(12.0))
                             .pb(px(12.0))
                             .flex()
-                            .items_start()
-                            .gap(px(12.0));
+                            .items_start();
+
+                        // Leading edge drop slot before the first card in this row
+                        let show_leading_drop =
+                            drop_indicator == Some(DropIndicator::Before(start));
+                        let leading_slot = div()
+                            .id(("row-leading-drop", row_idx))
+                            .relative()
+                            .w(px(12.0))
+                            .h(px(card_h))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_drag_move::<DraggedPage>(cx.listener(
+                                move |this, ev: &DragMoveEvent<DraggedPage>, _, cx| {
+                                    if ev.bounds.contains(&ev.event.position) {
+                                        let next = DropIndicator::Before(start);
+                                        if this.drop_indicator != Some(next) {
+                                            this.drop_indicator = Some(next);
+                                            cx.notify();
+                                        }
+                                    }
+                                },
+                            ))
+                            .on_drag_move::<ExternalPaths>(cx.listener(
+                                move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                                    if !this.is_modal_blocking()
+                                        && this.preview.is_none()
+                                        && ev.bounds.contains(&ev.event.position)
+                                    {
+                                        let next = DropIndicator::Before(start);
+                                        if this.drop_indicator != Some(next)
+                                            || this.external_drop_slot != Some(start)
+                                        {
+                                            this.drop_indicator = Some(next);
+                                            this.external_drop_slot = Some(start);
+                                            cx.notify();
+                                        }
+                                    }
+                                },
+                            ))
+                            .on_drop(cx.listener(move |this, drag: &DraggedPage, _, cx| {
+                                cx.stop_propagation();
+                                this.finish_page_drop(drag, Some(start), cx);
+                            }))
+                            .on_drop(cx.listener(
+                                move |this, paths: &ExternalPaths, window, cx| {
+                                    cx.stop_propagation();
+                                    this.external_drop_slot = Some(start);
+                                    this.handle_external_drop(paths, window, cx);
+                                },
+                            ))
+                            .when(show_leading_drop, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(4.0))
+                                        .h_full()
+                                        .rounded(px(2.0))
+                                        .bg(t.drop_line),
+                                )
+                            });
+                        row_div = row_div.child(leading_slot);
 
                         for idx in start..end {
                             let page_id = this.pages[idx].id;
@@ -5961,9 +6515,13 @@ impl MainView {
                             let is_selected = this.pages[idx].is_selected;
                             let is_hovered = hovered_page_id == Some(page_id);
                             let is_search_match = search_matched_set.contains(&idx);
+                            let inspection =
+                                this.page_inspections.get(&page_id).copied().unwrap_or_default();
                             let can_split_after = idx + 1 < page_count;
                             let is_split_after =
                                 can_split_after && this.split_after_ids.contains(&page_id);
+                            let is_gap_hovered =
+                                can_split_after && hovered_split_after_id == Some(page_id);
                             let orig_no = this.pages[idx].original_page_number();
                             let page_rot = normalize_rotation(this.pages[idx].rotation);
                             let is_protected = this.pages[idx].is_password_protected();
@@ -5983,10 +6541,13 @@ impl MainView {
 
                             let show_before = drop_indicator == Some(DropIndicator::Before(idx));
                             let show_after = drop_indicator == Some(DropIndicator::After(idx));
+                            let show_gap_drop = show_after
+                                || (idx + 1 < end
+                                    && drop_indicator == Some(DropIndicator::Before(idx + 1)));
 
                             let card_border = if is_selected {
                                 t.accent
-                            } else if is_search_match {
+                            } else if is_search_match || inspection.orientation_mismatch {
                                 t.warning
                             } else if is_hovered {
                                 t.border_hover
@@ -6140,17 +6701,17 @@ impl MainView {
                                                 this.external_drop_slot = Some(slot);
                                                 cx.notify();
                                             }
-                                        } else if matches!(
-                                            this.drop_indicator,
-                                            Some(DropIndicator::Before(i) | DropIndicator::After(i)) if i == idx
-                                        ) && this.external_drop_slot.is_some() {
-                                            this.drop_indicator = None;
-                                            this.external_drop_slot = None;
-                                            cx.notify();
                                         }
                                     },
                                 ))
+                                .on_drop(cx.listener(
+                                    move |this, paths: &ExternalPaths, window, cx| {
+                                        cx.stop_propagation();
+                                        this.handle_external_drop(paths, window, cx);
+                                    },
+                                ))
                                 .on_drop(cx.listener(move |this, drag: &DraggedPage, _, cx| {
+                                    cx.stop_propagation();
                                     let fallback = if idx > drag.anchor_index {
                                         idx + 1
                                     } else {
@@ -6186,60 +6747,154 @@ impl MainView {
                                                         .object_fit(ObjectFit::Contain)
                                                 })),
                                         )
-                                        .when(is_protected || page_rot != 0 || is_search_match, |el| {
-                                            el.child(
-                                                div()
-                                                    .absolute()
-                                                    .left(px(9.0))
-                                                    .top(px(9.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(3.0))
-                                                    .when(is_search_match, |b| {
-                                                        b.child(
-                                                            div()
-                                                                .px(px(4.0))
-                                                                .py(px(1.0))
-                                                                .rounded(px(4.0))
-                                                                .bg(t.warning)
-                                                                .text_size(px(9.0))
-                                                                .font_weight(FontWeight::BOLD)
-                                                                .text_color(gpui::rgb(0x11151c))
-                                                                .child("🔍"),
-                                                        )
-                                                    })
-                                                    .when(is_protected, |b| {
-                                                        b.child(
-                                                            div()
-                                                                .px(px(4.0))
-                                                                .py(px(1.0))
-                                                                .rounded(px(4.0))
-                                                                .bg(gpui::rgba(0x101113d8))
-                                                                .border_1()
-                                                                .border_color(gpui::rgb(0xffcc80))
-                                                                .text_size(px(8.0))
-                                                                .font_weight(FontWeight::BOLD)
-                                                                .text_color(gpui::rgb(0xffcc80))
-                                                                .child("LOCK"),
-                                                        )
-                                                    })
-                                                    .when(page_rot != 0, |b| {
-                                                        b.child(
-                                                            div()
-                                                                .px(px(4.0))
-                                                                .py(px(1.0))
-                                                                .rounded(px(4.0))
-                                                                .bg(gpui::rgba(0x101113d8))
-                                                                .border_1()
-                                                                .border_color(t.accent)
-                                                                .text_size(px(9.0))
-                                                                .font_weight(FontWeight::BOLD)
-                                                                .text_color(gpui::rgb(0x7cc8ff))
-                                                                .child(format!("{page_rot}°")),
-                                                        )
-                                                    }),
-                                            )
-                                        })
+                                        .when(
+                                            is_protected
+                                                || page_rot != 0
+                                                || is_search_match
+                                                || inspection.is_blank
+                                                || inspection.orientation_mismatch,
+                                            |el| {
+                                                el.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(px(8.0))
+                                                        .right(px(30.0))
+                                                        .top(px(8.0))
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap(px(3.0))
+                                                        .when(is_search_match, |b| {
+                                                            b.child(
+                                                                div()
+                                                                    .px(px(4.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(t.warning)
+                                                                    .text_size(px(9.0))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(gpui::rgb(0x11151c))
+                                                                    .child("🔍"),
+                                                            )
+                                                        })
+                                                        .when(inspection.is_blank, |b| {
+                                                            b.child(
+                                                                div()
+                                                                    .id(("badge-blank", page_id))
+                                                                    .px(px(5.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(gpui::rgba(0x1e293be6))
+                                                                    .border_1()
+                                                                    .border_color(t.danger)
+                                                                    .text_size(px(8.5))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(gpui::rgb(0xfecaca))
+                                                                    .whitespace_nowrap()
+                                                                    .cursor_pointer()
+                                                                    .tooltip(build_tooltip(
+                                                                        l.tip_badge_blank(
+                                                                            inspection
+                                                                                .white_ratio_per_mille,
+                                                                        ),
+                                                                        None,
+                                                                        t,
+                                                                        ui_font.clone(),
+                                                                    ))
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.click_page_card(
+                                                                                idx, false, false,
+                                                                                window, cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(l.badge_blank_page()),
+                                                            )
+                                                        })
+                                                        .when(inspection.orientation_mismatch, |b| {
+                                                            b.child(
+                                                                div()
+                                                                    .id((
+                                                                        "badge-fix-orient",
+                                                                        page_id,
+                                                                    ))
+                                                                    .px(px(5.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(t.warning)
+                                                                    .text_size(px(8.5))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(t.accent_text)
+                                                                    .whitespace_nowrap()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.opacity(0.88))
+                                                                    .tooltip(build_tooltip(
+                                                                        l.tip_badge_orientation(),
+                                                                        None,
+                                                                        t,
+                                                                        ui_font.clone(),
+                                                                    ))
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.rotate_single_page(
+                                                                                idx, 90, cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(format!(
+                                                                        "{} ↻",
+                                                                        l.badge_orientation_check()
+                                                                    )),
+                                                            )
+                                                        })
+                                                        .when(is_protected, |b| {
+                                                            b.child(
+                                                                div()
+                                                                    .px(px(4.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(gpui::rgba(0x101113d8))
+                                                                    .border_1()
+                                                                    .border_color(gpui::rgb(0xffcc80))
+                                                                    .text_size(px(8.0))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(gpui::rgb(0xffcc80))
+                                                                    .child("LOCK"),
+                                                            )
+                                                        })
+                                                        .when(page_rot != 0, |b| {
+                                                            b.child(
+                                                                div()
+                                                                    .px(px(4.0))
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(4.0))
+                                                                    .bg(gpui::rgba(0x101113d8))
+                                                                    .border_1()
+                                                                    .border_color(t.accent)
+                                                                    .text_size(px(9.0))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(gpui::rgb(0x7cc8ff))
+                                                                    .child(format!("{page_rot}°")),
+                                                            )
+                                                        }),
+                                                )
+                                            },
+                                        )
                                         .when(is_selected || is_hovered, |el| {
                                             el.child(
                                                 div()
@@ -6439,94 +7094,225 @@ impl MainView {
                                         }),
                                 );
 
-                            if show_before {
+                            if show_before && idx == start {
                                 card = card.child(
                                     div()
                                         .absolute()
                                         .left(px(0.0))
                                         .top(px(2.0))
                                         .bottom(px(2.0))
-                                        .w(px(4.0))
-                                        .rounded(px(2.0))
-                                        .bg(t.drop_line),
-                                );
-                            }
-                            if show_after {
-                                card = card.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(0.0))
-                                        .top(px(2.0))
-                                        .bottom(px(2.0))
-                                        .w(px(4.0))
-                                        .rounded(px(2.0))
-                                        .bg(t.drop_line),
-                                );
-                            }
-                            if is_split_after {
-                                card = card.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(0.0))
-                                        .top(px(4.0))
-                                        .bottom(px(4.0))
                                         .w(px(3.0))
                                         .rounded(px(1.5))
-                                        .bg(t.warning),
-                                );
-                            }
-                            if can_split_after && can_quick_act && (is_hovered || is_split_after) {
-                                let split_btn_top = ((card_h - footer_h) * 0.5 - 10.0).max(28.0);
-                                card = card.child(
-                                    div()
-                                        .id(("card-split-toggle", page_id))
-                                        .absolute()
-                                        .right(px(4.0))
-                                        .top(px(split_btn_top))
-                                        .w(px(20.0))
-                                        .h(px(20.0))
-                                        .rounded(px(10.0))
-                                        .bg(if is_split_after {
-                                            t.warning
-                                        } else {
-                                            gpui::rgba(0x11151cd8).into()
-                                        })
-                                        .border_1()
-                                        .border_color(if is_split_after {
-                                            t.warning
-                                        } else {
-                                            gpui::rgba(0xffffff2e).into()
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(if is_split_after {
-                                            gpui::rgb(0x11151c)
-                                        } else {
-                                            gpui::rgb(0xf1f5f9)
-                                        })
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(t.warning).text_color(gpui::rgb(0x11151c)))
-                                        .tooltip(build_tooltip(
-                                            l.tip_toggle_split(),
-                                            None,
-                                            t,
-                                            ui_font.clone(),
-                                        ))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.toggle_split_after(page_id, cx);
-                                        }))
-                                        .child("✂"),
+                                        .bg(t.drop_line),
                                 );
                             }
 
                             row_div = row_div.child(card);
+
+                            // Interactive inter-thumbnail gap: scissors split hover line + direct PDF drop-insert target
+                            let insert_slot_after = idx + 1;
+                            let dash_count = ((card_h - 12.0) / 11.0).floor().clamp(4.0, 22.0) as usize;
+                            let mut gap_el = div()
+                                .id(("split-gap", page_id))
+                                .relative()
+                                .w(px(gap_w))
+                                .h(px(card_h))
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .on_drag_move::<DraggedPage>(cx.listener(
+                                    move |this, ev: &DragMoveEvent<DraggedPage>, _, cx| {
+                                        if ev.bounds.contains(&ev.event.position) {
+                                            let next = DropIndicator::After(idx);
+                                            if this.drop_indicator != Some(next) {
+                                                this.drop_indicator = Some(next);
+                                                cx.notify();
+                                            }
+                                        }
+                                    },
+                                ))
+                                .on_drag_move::<ExternalPaths>(cx.listener(
+                                    move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                                        if !this.is_modal_blocking()
+                                            && this.preview.is_none()
+                                            && ev.bounds.contains(&ev.event.position)
+                                        {
+                                            let next = DropIndicator::After(idx);
+                                            if this.drop_indicator != Some(next)
+                                                || this.external_drop_slot
+                                                    != Some(insert_slot_after)
+                                            {
+                                                this.drop_indicator = Some(next);
+                                                this.external_drop_slot = Some(insert_slot_after);
+                                                cx.notify();
+                                            }
+                                        }
+                                    },
+                                ))
+                                .on_drop(cx.listener(move |this, drag: &DraggedPage, _, cx| {
+                                    cx.stop_propagation();
+                                    this.finish_page_drop(drag, Some(insert_slot_after), cx);
+                                }))
+                                .on_drop(cx.listener(
+                                    move |this, paths: &ExternalPaths, window, cx| {
+                                        cx.stop_propagation();
+                                        this.external_drop_slot = Some(insert_slot_after);
+                                        this.handle_external_drop(paths, window, cx);
+                                    },
+                                ));
+
+                            if show_gap_drop {
+                                gap_el = gap_el
+                                    .child(
+                                        div()
+                                            .w(px(4.0))
+                                            .h_full()
+                                            .rounded(px(2.0))
+                                            .bg(t.drop_line),
+                                    )
+                                    .when(is_ext_drag, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(4.0))
+                                                .px(px(4.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(t.drop_line)
+                                                .text_size(px(8.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(t.accent_text)
+                                                .whitespace_nowrap()
+                                                .child(format!("#{}", insert_slot_after + 1)),
+                                        )
+                                    });
+                            } else if can_split_after && can_quick_act {
+                                let split_tip = if is_split_after {
+                                    l.tip_toggle_split_off()
+                                } else {
+                                    l.tip_toggle_split_on()
+                                };
+                                gap_el = gap_el
+                                    .cursor_pointer()
+                                    .tooltip(build_tooltip(split_tip, None, t, ui_font.clone()))
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        if *hovered {
+                                            if this.hovered_split_after_id != Some(page_id) {
+                                                this.hovered_split_after_id = Some(page_id);
+                                                cx.notify();
+                                            }
+                                        } else if this.hovered_split_after_id == Some(page_id) {
+                                            this.hovered_split_after_id = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_split_after(page_id, cx);
+                                    }));
+
+                                if is_split_after {
+                                    gap_el = gap_el
+                                        .child(
+                                            div()
+                                                .w(px(3.0))
+                                                .h_full()
+                                                .rounded(px(1.5))
+                                                .bg(t.warning),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded(px(11.0))
+                                                .bg(t.warning)
+                                                .shadow_md()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(t.accent_text)
+                                                .child("✂"),
+                                        );
+                                } else if is_gap_hovered {
+                                    gap_el = gap_el
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .py(px(6.0))
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_between()
+                                                .children((0..dash_count).map(|_| {
+                                                    div()
+                                                        .w(px(2.0))
+                                                        .h(px(6.0))
+                                                        .rounded(px(1.0))
+                                                        .bg(t.accent)
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded(px(11.0))
+                                                .bg(t.accent)
+                                                .shadow_md()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(t.accent_text)
+                                                .child("✂"),
+                                        );
+                                }
+                            }
+
+                            row_div = row_div.child(gap_el);
+                        }
+                        if end == page_count {
+                            row_div = row_div.child(
+                                div()
+                                    .id(("row-trailing-drop", row_idx))
+                                    .flex_1()
+                                    .min_w(px(12.0))
+                                    .h(px(card_h))
+                                    .on_drag_move::<ExternalPaths>(cx.listener(
+                                        move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                                            if !this.is_modal_blocking()
+                                                && this.preview.is_none()
+                                                && ev.bounds.contains(&ev.event.position)
+                                            {
+                                                let last_idx = end.saturating_sub(1);
+                                                let next = DropIndicator::After(last_idx);
+                                                if this.drop_indicator != Some(next)
+                                                    || this.external_drop_slot != Some(end)
+                                                {
+                                                    this.drop_indicator = Some(next);
+                                                    this.external_drop_slot = Some(end);
+                                                    cx.notify();
+                                                }
+                                            }
+                                        },
+                                    ))
+                                    .on_drop(cx.listener(
+                                        move |this, paths: &ExternalPaths, window, cx| {
+                                            cx.stop_propagation();
+                                            this.external_drop_slot = Some(end);
+                                            this.handle_external_drop(paths, window, cx);
+                                        },
+                                    )),
+                            );
                         }
                         rows.push(row_div);
                     }
@@ -6676,7 +7462,7 @@ impl MainView {
                                         .px(px(9.0))
                                         .rounded(px(5.0))
                                         .bg(t.warning)
-                                        .text_color(gpui::rgb(0x11151c))
+                                        .text_color(t.accent_text)
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .flex()
@@ -6703,6 +7489,144 @@ impl MainView {
                             .child(self.compact_button("btn-zoom-in", "＋", l.tip_zoom_in(), Some("Ctrl++"), cx.listener(|this, _, _, cx| this.change_zoom(0.1, cx)))),
                     ),
             )
+            .when(show_analysis_bar, |el| {
+                let ui_font = l.ui_font();
+                el.child(
+                    div()
+                        .id("page-analysis-action-bar")
+                        .min_h(px(34.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .bg(t.card_bg)
+                        .border_1()
+                        .border_color(t.warning)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.warning)
+                                        .whitespace_nowrap()
+                                        .child(l.analysis_bar_label()),
+                                )
+                                .when(blank_count > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(10.0))
+                                            .bg(t.danger_bg)
+                                            .border_1()
+                                            .border_color(t.danger)
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.danger)
+                                            .whitespace_nowrap()
+                                            .child(format!("{} {blank_count}", l.badge_blank_page())),
+                                    )
+                                })
+                                .when(orient_count > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(10.0))
+                                            .bg(t.accent_soft)
+                                            .border_1()
+                                            .border_color(t.warning)
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.warning)
+                                            .whitespace_nowrap()
+                                            .child(format!(
+                                                "{} {orient_count}",
+                                                l.badge_orientation_check()
+                                            )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(blank_count > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .id("btn-delete-blank-pages")
+                                            .h(px(24.0))
+                                            .px(px(9.0))
+                                            .rounded(px(5.0))
+                                            .bg(t.danger)
+                                            .text_color(t.accent_text)
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_nowrap()
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.delete_blank_pages(cx);
+                                            }))
+                                            .child(l.btn_delete_blank_pages(blank_count)),
+                                    )
+                                })
+                                .when(orient_count > 0, |row| {
+                                    row.child(
+                                        div()
+                                            .id("btn-fix-orientation-pages")
+                                            .h(px(24.0))
+                                            .px(px(9.0))
+                                            .rounded(px(5.0))
+                                            .bg(t.warning)
+                                            .text_color(t.accent_text)
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_nowrap()
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.opacity(0.9))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.fix_orientation_pages(cx);
+                                            }))
+                                            .child(l.btn_fix_orientation_pages(orient_count)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("btn-dismiss-analysis-bar")
+                                        .w(px(22.0))
+                                        .h(px(22.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(t.card_hover).text_color(t.text_primary))
+                                        .tooltip(build_tooltip(l.btn_close(), None, t, ui_font))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.analysis_banner_dismissed = true;
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        ),
+                )
+            })
             .when(self.is_search_bar_open, |el| {
                 let has_query = !search_query.trim().is_empty();
                 let is_indexing = self.is_search_indexing;
@@ -6811,8 +7735,17 @@ impl MainView {
                     .border_1()
                     .border_color(t.border)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !*hovered && this.hovered_page_id.take().is_some() {
-                            cx.notify();
+                        if !*hovered {
+                            let mut changed = false;
+                            if this.hovered_page_id.take().is_some() {
+                                changed = true;
+                            }
+                            if this.hovered_split_after_id.take().is_some() {
+                                changed = true;
+                            }
+                            if changed {
+                                cx.notify();
+                            }
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
@@ -6837,6 +7770,34 @@ impl MainView {
                         }
                     }))
                     .child(canvas_body)
+                    .when(show_external_insert_banner, |el| {
+                        let banner_msg = match self.external_drop_slot {
+                            Some(slot) => l.drop_insert_at_banner(slot + 1),
+                            None => l.drop_append_end_banner().to_string(),
+                        };
+                        el.child(
+                            div()
+                                .id("external-drop-insert-banner")
+                                .absolute()
+                                .top(px(8.0))
+                                .left(px(12.0))
+                                .right(px(12.0))
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .px(px(14.0))
+                                        .py(px(6.0))
+                                        .rounded(px(16.0))
+                                        .bg(t.accent)
+                                        .text_color(t.accent_text)
+                                        .shadow_md()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(banner_msg),
+                                ),
+                        )
+                    })
                     .when(show_floating_bar, |el| {
                         el.child(self.render_floating_selection_bar(selected_count, page_count, cx))
                     }),
@@ -8998,9 +9959,9 @@ impl Render for MainView {
             }
             self.is_search_indexing = false;
         }
-        if self.is_command_palette_open && !self.can_open_command_palette() {
-            self.is_command_palette_open = false;
-            self.palette_selected_index = 0;
+        if self.palette.open && !self.can_open_command_palette() {
+            self.palette.open = false;
+            self.palette.selected_index = 0;
         }
         if let Some(hovered_id) = self.hovered_page_id
             && (self.is_workspace_input_blocked()
@@ -9009,11 +9970,19 @@ impl Render for MainView {
         {
             self.hovered_page_id = None;
         }
+        if let Some(hovered_split_id) = self.hovered_split_after_id
+            && (self.is_workspace_input_blocked()
+                || self.preview.is_some()
+                || !self.pages.iter().any(|p| p.id == hovered_split_id))
+        {
+            self.hovered_split_after_id = None;
+        }
         if let Some(menu) = self.card_context_menu
             && (!self.workspace_active
                 || self.is_modal_blocking()
                 || self.is_lang_menu_open
                 || self.is_recent_menu_open
+                || self.is_settings_menu_open
                 || self.is_select_menu_open
                 || self.preview.is_some()
                 || self.pages.get(menu.page_index).map(|p| p.id) != Some(menu.page_id))
@@ -9119,8 +10088,8 @@ impl Render for MainView {
             root = root.child(self.render_update_modal(window, cx));
         }
 
-        if self.is_command_palette_open {
-            root = root.child(self.render_command_palette(viewport_width, cx));
+        if let Some(palette_overlay) = self.render_command_palette_overlay(viewport_width, cx) {
+            root = root.child(palette_overlay);
         }
 
         if let Some(note) = &self.notification {
@@ -9133,6 +10102,10 @@ impl Render for MainView {
 
         if self.is_recent_menu_open {
             root = root.child(self.render_recent_menu(cx));
+        }
+
+        if self.is_settings_menu_open {
+            root = root.child(self.render_settings_menu(cx));
         }
 
         if self.is_lang_menu_open {

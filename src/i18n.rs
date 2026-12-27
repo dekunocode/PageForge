@@ -344,6 +344,45 @@ struct LocaleStrings {
     err_update_network: String,
     err_update_parse: String,
     err_update_open_browser: String,
+    btn_try_sample: String,
+    tip_try_sample: String,
+    toast_sample_loaded: String,
+    toast_sample_failed: String,
+    onboarding_sc_open: String,
+    onboarding_sc_palette: String,
+    onboarding_sc_save: String,
+    palette_hint_navigate: String,
+    palette_hint_run: String,
+    palette_hint_close: String,
+    cmd_switch_language: String,
+    tip_settings: String,
+    settings_title: String,
+    sendto_section_title: String,
+    sendto_status_registered: String,
+    sendto_status_not_registered: String,
+    sendto_btn_register: String,
+    sendto_btn_unregister: String,
+    sendto_cmd_register: String,
+    sendto_cmd_unregister: String,
+    sendto_toast_registered: String,
+    sendto_toast_unregistered: String,
+    sendto_toast_failed: String,
+    tip_toggle_split_on: String,
+    tip_toggle_split_off: String,
+    toast_split_added: String,
+    toast_split_removed: String,
+    drop_insert_at_banner: String,
+    drop_append_end_banner: String,
+    toast_inserted_files_at: String,
+    badge_blank_page: String,
+    badge_orientation_check: String,
+    tip_badge_blank: String,
+    tip_badge_orientation: String,
+    analysis_bar_label: String,
+    btn_delete_blank_pages: String,
+    btn_fix_orientation_pages: String,
+    toast_deleted_blank_pages: String,
+    toast_fixed_orientation_pages: String,
 }
 
 const RAW_JA: &str = include_str!("../locales/ja.json");
@@ -1732,6 +1771,182 @@ impl Language {
             UpdateError::Network(detail) => s.err_update_network.replace("{detail}", detail),
             UpdateError::Parse(detail) => s.err_update_parse.replace("{detail}", detail),
         }
+    }
+
+    pub fn btn_try_sample(self) -> &'static str {
+        &self.strings().btn_try_sample
+    }
+
+    pub fn tip_try_sample(self) -> &'static str {
+        &self.strings().tip_try_sample
+    }
+
+    pub fn toast_sample_loaded(self) -> &'static str {
+        &self.strings().toast_sample_loaded
+    }
+
+    pub fn toast_sample_failed(self, detail: &str) -> String {
+        self.strings().toast_sample_failed.replace("{detail}", detail)
+    }
+
+    pub fn onboarding_sc_open(self) -> &'static str {
+        &self.strings().onboarding_sc_open
+    }
+
+    pub fn onboarding_sc_palette(self) -> &'static str {
+        &self.strings().onboarding_sc_palette
+    }
+
+    pub fn onboarding_sc_save(self) -> &'static str {
+        &self.strings().onboarding_sc_save
+    }
+
+    pub fn palette_hint_navigate(self) -> &'static str {
+        &self.strings().palette_hint_navigate
+    }
+
+    pub fn palette_hint_run(self) -> &'static str {
+        &self.strings().palette_hint_run
+    }
+
+    pub fn palette_hint_close(self) -> &'static str {
+        &self.strings().palette_hint_close
+    }
+
+    pub fn cmd_switch_language(self, lang: Language) -> String {
+        self.strings()
+            .cmd_switch_language
+            .replace("{lang}", lang.native_name())
+    }
+
+    pub fn tip_settings(self) -> &'static str {
+        &self.strings().tip_settings
+    }
+
+    pub fn settings_title(self) -> &'static str {
+        &self.strings().settings_title
+    }
+
+    pub fn sendto_section_title(self) -> &'static str {
+        &self.strings().sendto_section_title
+    }
+
+    pub fn sendto_status_registered(self) -> &'static str {
+        &self.strings().sendto_status_registered
+    }
+
+    pub fn sendto_status_not_registered(self) -> &'static str {
+        &self.strings().sendto_status_not_registered
+    }
+
+    pub fn sendto_btn_register(self) -> &'static str {
+        &self.strings().sendto_btn_register
+    }
+
+    pub fn sendto_btn_unregister(self) -> &'static str {
+        &self.strings().sendto_btn_unregister
+    }
+
+    pub fn sendto_cmd_register(self) -> &'static str {
+        &self.strings().sendto_cmd_register
+    }
+
+    pub fn sendto_cmd_unregister(self) -> &'static str {
+        &self.strings().sendto_cmd_unregister
+    }
+
+    pub fn sendto_toast_registered(self) -> &'static str {
+        &self.strings().sendto_toast_registered
+    }
+
+    pub fn sendto_toast_unregistered(self) -> &'static str {
+        &self.strings().sendto_toast_unregistered
+    }
+
+    pub fn sendto_toast_failed(self, detail: &str) -> String {
+        self.strings().sendto_toast_failed.replace("{detail}", detail)
+    }
+
+    pub fn tip_toggle_split_on(self) -> &'static str {
+        &self.strings().tip_toggle_split_on
+    }
+
+    pub fn tip_toggle_split_off(self) -> &'static str {
+        &self.strings().tip_toggle_split_off
+    }
+
+    pub fn toast_split_added(self, page: usize) -> String {
+        self.strings()
+            .toast_split_added
+            .replace("{page}", &page.to_string())
+    }
+
+    pub fn toast_split_removed(self, page: usize) -> String {
+        self.strings()
+            .toast_split_removed
+            .replace("{page}", &page.to_string())
+    }
+
+    pub fn drop_insert_at_banner(self, pos: usize) -> String {
+        self.strings()
+            .drop_insert_at_banner
+            .replace("{pos}", &pos.to_string())
+    }
+
+    pub fn drop_append_end_banner(self) -> &'static str {
+        &self.strings().drop_append_end_banner
+    }
+
+    pub fn toast_inserted_files_at(self, count: usize, pos: usize) -> String {
+        self.strings()
+            .toast_inserted_files_at
+            .replace("{count}", &count.to_string())
+            .replace("{pos}", &pos.to_string())
+    }
+
+    pub fn badge_blank_page(self) -> &'static str {
+        &self.strings().badge_blank_page
+    }
+
+    pub fn badge_orientation_check(self) -> &'static str {
+        &self.strings().badge_orientation_check
+    }
+
+    pub fn tip_badge_blank(self, white_ratio_per_mille: u16) -> String {
+        let pct = format!("{:.1}", f32::from(white_ratio_per_mille) / 10.0);
+        self.strings().tip_badge_blank.replace("{percent}", &pct)
+    }
+
+    pub fn tip_badge_orientation(self) -> &'static str {
+        &self.strings().tip_badge_orientation
+    }
+
+    pub fn analysis_bar_label(self) -> &'static str {
+        &self.strings().analysis_bar_label
+    }
+
+    pub fn btn_delete_blank_pages(self, count: usize) -> String {
+        self.strings()
+            .btn_delete_blank_pages
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn btn_fix_orientation_pages(self, count: usize) -> String {
+        self.strings()
+            .btn_fix_orientation_pages
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn toast_deleted_blank_pages(self, count: usize) -> String {
+        self.strings()
+            .toast_deleted_blank_pages
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn toast_fixed_orientation_pages(self, count: usize) -> String {
+        self.strings()
+            .toast_fixed_orientation_pages
+            .replace("{count}", &count.to_string())
     }
 }
 

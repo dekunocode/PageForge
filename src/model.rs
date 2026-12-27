@@ -631,14 +631,14 @@ pub fn partition_pages_by_split_ids(
     groups
 }
 
-/// 分割書き出し用の連番ファイルパスを生成する（例: `doc_part01.pdf`）。
+/// 分割書き出し用の連番ファイルパスを生成する（例: `doc_part1.pdf`, `doc_part2.pdf`、10件以上はゼロ埋め）。
 pub fn build_split_output_path(
     dir: &Path,
     base_stem: &str,
     part_index: usize,
     total_parts: usize,
 ) -> PathBuf {
-    let width = total_parts.max(10).to_string().len();
+    let width = total_parts.max(1).to_string().len();
     let sanitized: String = base_stem
         .chars()
         .map(|c| match c {
@@ -652,7 +652,11 @@ pub fn build_split_output_path(
     } else {
         trimmed
     };
-    dir.join(format!("{stem}_part{:0width$}.pdf", part_index + 1, width = width))
+    dir.join(format!(
+        "{stem}_part{:0width$}.pdf",
+        part_index + 1,
+        width = width
+    ))
 }
 
 /// 小文字化済みページテキストキャッシュからクエリに一致するページインデックスを返す。
@@ -673,29 +677,6 @@ pub fn find_matching_page_indices(
             normalized_text_cache
                 .get(&key)
                 .is_some_and(|text| text.contains(&needle))
-                .then_some(idx)
-        })
-        .collect()
-}
-
-/// コマンドパレット候補を空白区切りAND・大文字小文字無視で絞り込み、一致するインデックス一覧を返す。
-pub fn filter_command_indices(entries: &[(&str, &str)], query: &str) -> Vec<usize> {
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
-    if tokens.is_empty() {
-        return (0..entries.len()).collect();
-    }
-    entries
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, (label, keywords))| {
-            let label_lc = label.to_lowercase();
-            let kw_lc = keywords.to_lowercase();
-            tokens
-                .iter()
-                .all(|tok| label_lc.contains(tok) || kw_lc.contains(tok))
                 .then_some(idx)
         })
         .collect()
@@ -976,7 +957,11 @@ mod tests {
         let dir = Path::new("C:\\out");
         assert_eq!(
             build_split_output_path(dir, "report", 0, 3),
-            dir.join("report_part01.pdf")
+            dir.join("report_part1.pdf")
+        );
+        assert_eq!(
+            build_split_output_path(dir, "report", 1, 3),
+            dir.join("report_part2.pdf")
         );
         assert_eq!(
             build_split_output_path(dir, "", 9, 120),
@@ -984,7 +969,7 @@ mod tests {
         );
         assert_eq!(
             build_split_output_path(dir, "../a:b*", 0, 2),
-            dir.join("_a_b__part01.pdf")
+            dir.join("_a_b__part1.pdf")
         );
     }
 
@@ -1004,20 +989,5 @@ mod tests {
         assert_eq!(find_matching_page_indices(&pages, &cache, "INVOICE"), vec![0, 2]);
         assert_eq!(find_matching_page_indices(&pages, &cache, "請求書"), vec![1]);
         assert!(find_matching_page_indices(&pages, &cache, "missing").is_empty());
-    }
-
-    #[test]
-    fn filter_command_indices_supports_multi_token_and_case_insensitive_search() {
-        let entries = [
-            ("保存", "save ctrl+s"),
-            ("右回転", "rotate right r"),
-            ("左回転", "rotate left l"),
-            ("分割書き出し (2)", "split export"),
-        ];
-        assert_eq!(filter_command_indices(&entries, ""), vec![0, 1, 2, 3]);
-        assert_eq!(filter_command_indices(&entries, "  ROTATE  right "), vec![1]);
-        assert_eq!(filter_command_indices(&entries, "回転"), vec![1, 2]);
-        assert_eq!(filter_command_indices(&entries, "ctrl+s"), vec![0]);
-        assert!(filter_command_indices(&entries, "rotate split").is_empty());
     }
 }
