@@ -9,13 +9,21 @@
 
 ## Features
 
-v4.2.0 introduces a streamlined UI/UX overhaul featuring hover quick actions, a floating selection bar, full-text search, and a command palette.
+v4.3.0 adds six UX enhancements to make everyday PDF organization faster and more intuitive.
+
+- **Between-thumbnail scissor split lines**: Hover or click the gap between cards to toggle split points and run batch split exports
+- **Direct gap drop insertion**: Drag and drop external PDFs straight into any gap between pages with a live insertion-position banner
+- **Automatic blank / orientation check & bulk actions**: Automatically flags blank-page candidates and mismatched orientations with badges, offering one-click bulk delete or bulk 90° rotation
+- **`Ctrl+K` command palette**: Search and run actions or switch languages quickly from the keyboard (also accessible via the `>_` toolbar button)
+- **Explorer "Send to" (SendTo) integration**: Register or unregister PageForge in Windows Explorer's right-click "Send to" menu from Settings or the command palette
+- **Sample PDF trial on first launch**: Click "Try sample PDF" on the empty screen to generate and open a 5-page demo PDF containing a blank page and a landscape page
+
+### Core capabilities
 
 - Merge PDFs; extract, rotate, duplicate, reverse, delete, and drag-reorder pages
-- Drag and drop external PDFs to insert between pages, and batch-export using scissor split points
 - Virtualized page grid, zoom preview, prefetch cache, page ranges, and odd/even selection
 - Card hover quick actions, right-click context menu, multi-selection floating action bar, and collapsible 36px inspector rail
-- `Ctrl+F` full-text search across pages with match badges, and `Ctrl+K` command palette
+- `Ctrl+F` full-text search across pages with match badges
 - Six UI languages: Japanese, English, Simplified Chinese, Traditional Chinese, Thai, and Spanish; initial language detection follows the Windows display language
 - Light and dark themes, recent PDFs, and persisted window settings
 - Preview PDF text, copy it to the clipboard, or save it as UTF-8 with BOM
@@ -26,9 +34,9 @@ v4.2.0 introduces a streamlined UI/UX overhaul featuring hover quick actions, a 
 
 ## Screenshots
 
-| Light theme | Dark theme | Text extraction |
-|---|---|---|
-| ![Light theme editor](docs/images/editor-light.png) | ![Dark theme editor](docs/images/editor-dark.png) | ![Text extraction dialog](docs/images/text-extract-modal.png) |
+| Light theme | Dark theme | Command palette (`Ctrl+K`) | Text extraction |
+|---|---|---|---|
+| ![Light theme editor](docs/images/editor-light.png) | ![Dark theme editor](docs/images/editor-dark.png) | ![Command palette](docs/images/command-palette.png) | ![Text extraction dialog](docs/images/text-extract-modal.png) |
 
 ## Download and use
 
